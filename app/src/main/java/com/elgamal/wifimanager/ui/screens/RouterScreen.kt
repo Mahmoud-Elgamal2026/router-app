@@ -137,6 +137,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
     var showLog by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
     var editWifi by remember { mutableStateOf<WifiConfig?>(null) }
+    var newPassWifi by remember { mutableStateOf<WifiConfig?>(null) }
     var guestDialog by remember { mutableStateOf(false) }
     var restore by remember { mutableStateOf(false) }
     val loginFocus = remember { FocusRequester() }
@@ -193,6 +194,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryButton(t("تحديث", "Refresh")) { vm.refreshRouter() }
                     SecondaryButton(t("خروج", "Sign out")) { vm.signOut() }
+                    if (adapter?.capabilities?.contains(Capability.REBOOT) == true) SecondaryButton(t("ريستارت", "Restart")) { confirm = "reboot" }
                 }
             }
 
@@ -202,7 +204,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
 
             SectionTitle(t("شبكات الواي فاي", "Wi-Fi networks"))
             if (state.wifi.isEmpty()) AppCard { Text(t("ما قدرتش أقرا إعدادات الواي فاي من النسخة دي. تقدر تغيّرها من «صفحة الراوتر».", "Couldn't read Wi-Fi settings on this firmware. You can change them on the router page.")) }
-            state.wifi.forEach { w -> WifiCard(w) { editWifi = w } }
+            state.wifi.forEach { w -> WifiCard(w, onNewPassword = { newPassWifi = w }) { editWifi = w } }
 
             GuestNetworkCard(vm, go, onLogin = {}, onOpen = { guestDialog = true })
 
@@ -294,6 +296,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
         }
     }
     editWifi?.let { w -> WifiEditDialog(vm, active!!, w, go) { editWifi = null } }
+    newPassWifi?.let { w -> WifiEditDialog(vm, active!!, w, go, freshPassword = true) { newPassWifi = null } }
     if (guestDialog && active != null) GuestDialog(vm, active, go) { guestDialog = false }
     if (restore && active != null) RestoreDialog(vm, active, go) { restore = false }
 }
@@ -547,7 +550,7 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
 }
 
 @Composable
-private fun WifiCard(w: WifiConfig, onEdit: () -> Unit) {
+private fun WifiCard(w: WifiConfig, onNewPassword: () -> Unit, onEdit: () -> Unit) {
     var show by remember { mutableStateOf(false) }
     AppCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -565,7 +568,10 @@ private fun WifiCard(w: WifiConfig, onEdit: () -> Unit) {
             val ps = PasswordCheck.check(w.password, w.ssid).strength
             Pill(strengthLabel(ps), strengthColor(ps))
         }
-        TextButton(onClick = onEdit) { Text(t("تعديل الاسم / كلمة السر / الإخفاء", "Edit name / password / hidden")) }
+        Row {
+            TextButton(onClick = onNewPassword) { Text(t("كلمة سر جديدة قوية", "New strong password")) }
+            TextButton(onClick = onEdit) { Text(t("تعديل الاسم / كلمة السر / الإخفاء", "Edit name / password / hidden")) }
+        }
     }
 }
 
@@ -610,9 +616,10 @@ private fun SecurityCard(model: String?, firmware: String?, wifi: List<WifiConfi
 }
 
 @Composable
-private fun WifiEditDialog(vm: MainViewModel, p: RouterProfile, w: WifiConfig, go: (String) -> Unit, onDismiss: () -> Unit) {
+private fun WifiEditDialog(vm: MainViewModel, p: RouterProfile, w: WifiConfig, go: (String) -> Unit, freshPassword: Boolean = false, onDismiss: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     var ssid by remember { mutableStateOf(w.ssid) }
-    var pass by remember { mutableStateOf(w.password ?: "") }
+    var pass by remember { mutableStateOf(if (freshPassword) PasswordCheck.generate(14) else w.password ?: "") }
     var hidden by remember { mutableStateOf(w.hidden == true) }
     val adapter = vm.wa.routers.current()
     val native = adapter != null && Capability.WIFI_WRITE in adapter.capabilities
@@ -624,7 +631,13 @@ private fun WifiEditDialog(vm: MainViewModel, p: RouterProfile, w: WifiConfig, g
                 OutlinedTextField(ssid, { ssid = it }, label = { Text(t("اسم الشبكة", "Network name")) }, singleLine = true)
                 OutlinedTextField(pass, { pass = it }, label = { Text(t("كلمة السر (٨ حروف على الأقل)", "Password (min 8 characters)")) }, singleLine = true, isError = pass.isNotEmpty() && pass.length < 8)
                 if (pass.isNotEmpty()) Pill(strengthLabel(check.strength), strengthColor(check.strength))
-                TextButton(onClick = { pass = PasswordCheck.generate(14) }) { Text(t("اقترح كلمة سر قوية", "Suggest a strong password")) }
+                Row {
+                    TextButton(onClick = { pass = PasswordCheck.generate(14) }) { Text(t("اقترح كلمة سر قوية", "Suggest a strong password")) }
+                    TextButton(enabled = pass.isNotEmpty(), onClick = {
+                        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Wi-Fi", pass))
+                    }) { Text(t("انسخها", "Copy")) }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) { Switch(hidden, { hidden = it }); Spacer(Modifier.width(8.dp)); Text(t("إخفاء الشبكة", "Hide network")) }
                 Text(t("لو غيّرت كلمة السر، كل الأجهزة هتفصل ولازم تدخل الجديدة عليها. التطبيق بيحفظ الإعدادات القديمة قبل أول تغيير عشان ترجعها لو حبيت.",
                     "Changing the password disconnects every device until you enter the new one. The app keeps the old settings before the first change so you can restore them."),

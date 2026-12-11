@@ -3,6 +3,10 @@
 package com.elgamal.wifimanager.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -132,16 +136,69 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
         if (list.isNotEmpty()) Text(t("دوس على ✏️ جنب أي جهاز عشان تسمّيه باسم تعرفه (مثلاً: موبايل ماما). الاسم بيفضل حتى لو الـ IP اتغيّر.",
             "Tap ✏️ next to any device to give it a name you know. The name stays even if the IP changes."),
             Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        list.forEach { d -> DeviceRow(d, onRename = { renaming = d }) { go("device/${d.key}") } }
+        val known by vm.store.devices.collectAsState()
+        val router by vm.router.collectAsState()
+        val adapter = vm.wa.routers.current()
+        val canBlock = adapter?.loggedIn == true && Capability.BLOCK in adapter.capabilities
+        var blockAsk by remember { mutableStateOf<Device?>(null) }
+        var bedtime by remember { mutableStateOf(false) }
+        fun nameOf(mac: String?, fallback: String?): String {
+            val m = Mac.normalize(mac)
+            val d = list.firstOrNull { m != null && Mac.normalize(it.mac) == m }
+            return d?.customName ?: known.firstOrNull { m != null && it.key == m }?.customName ?: d?.bestName ?: fallback ?: mac ?: "?"
+        }
+
+        // Who used the most data, when the router reports a counter per device.
+        val top = router.devices.mapNotNull { rd -> val b = (rd.rxBytes ?: 0L) + (rd.txBytes ?: 0L); if (b > 0) rd to b else null }
+            .sortedByDescending { it.second }.take(3)
+        if (top.isNotEmpty()) AppCard {
+            Text(t("أكتر أجهزة بتستهلك نت", "Top data users"), fontWeight = FontWeight.SemiBold)
+            top.forEachIndexed { i, (rd, b) -> InfoRow("${i + 1}. " + nameOf(rd.mac, rd.name ?: rd.ip), formatBytes(b)) }
+            Text(t("حسب عدّاد الراوتر لكل جهاز (بيتصفّر لما الجهاز يفصل أو الراوتر يعمل ريستارت).", "From the router's counter per device (it resets when the device reconnects or the router restarts)."),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        // Kids' bedtime: cut the internet on chosen devices every night.
+        val rules by vm.store.pauseRules.collectAsState()
+        val bedRules = rules.filter { it.id.startsWith("bed-") }
+        AppCard {
+            Text(t("وقت النوم للأطفال", "Kids' bedtime"), fontWeight = FontWeight.SemiBold)
+            Text(if (bedRules.isEmpty()) t("اختار أجهزة الأطفال، والنت يتقطع عنها بالليل كل يوم لوحده.", "Pick the kids' devices and their internet goes off every night by itself.")
+                else t("شغال على ${bedRules.size} جهاز: ${hm(bedRules.first().startMinute)} → ${hm(bedRules.first().endMinute)}", "On for ${bedRules.size} device(s): ${hm(bedRules.first().startMinute)} → ${hm(bedRules.first().endMinute)}"),
+                style = MaterialTheme.typography.bodySmall)
+            SecondaryButton(t("اختار الأجهزة والمعاد", "Pick devices and time")) { bedtime = true }
+        }
+
+        list.forEach { d ->
+            val unknown = !d.isSelf && !d.isGateway && !d.blocked && d.customName == null && known.firstOrNull { it.key == d.key }?.trusted != true
+            DeviceRow(d, unknown, onRename = { renaming = d },
+                onBlock = { if (canBlock && d.mac != null) blockAsk = d else go("device/${d.key}") }) { go("device/${d.key}") }
+        }
         renaming?.let { d ->
             RenameDeviceDialog(vm, d.key, d.customName ?: d.bestName ?: "", d.ip, d.mac) { renaming = null }
+        }
+        blockAsk?.let { d ->
+            val nm = d.customName ?: d.bestName ?: d.vendor ?: d.ip
+            ConfirmDialog(t("حظر $nm", "Block $nm"), t("الجهاز ده هيتمنع من الإنترنت لحد ما تلغي الحظر من صفحته.", "This device loses internet until you unblock it on its page."),
+                t("احظر", "Block"), danger = true,
+                onConfirm = { vm.routerRun { st -> adapter!!.setBlocked(d.mac!!, nm, true); st.copy(message = "OK") }.invokeOnCompletion { vm.scanDevices() } },
+                onDismiss = { blockAsk = null })
+        }
+        if (bedtime) BedtimeDialog(
+            devices = list.filter { !it.isSelf && !it.isGateway }.mapNotNull { d -> Mac.normalize(d.mac)?.let { it to (d.customName ?: d.bestName ?: d.vendor ?: d.ip) } }.distinctBy { it.first },
+            chosen = bedRules.map { it.mac }.toSet(),
+            start0 = bedRules.firstOrNull()?.startMinute ?: 23 * 60, end0 = bedRules.firstOrNull()?.endMinute ?: 7 * 60,
+            onDismiss = { bedtime = false }) { picked, start, end ->
+            vm.store.updatePauseRules { l -> l.filterNot { it.id.startsWith("bed-") } + picked.map { (mac, nm) -> PauseRule("bed-" + mac, mac, nm, setOf(1, 2, 3, 4, 5, 6, 7), start, end) } }
+            com.elgamal.wifimanager.work.Scheduler.apply(vm.wa, vm.store.settings.value)
+            bedtime = false
         }
         Spacer(Modifier.height(20.dp))
     }
 }
 
 @Composable
-private fun DeviceRow(d: Device, onRename: () -> Unit, onClick: () -> Unit) {
+private fun DeviceRow(d: Device, unknown: Boolean, onRename: () -> Unit, onBlock: () -> Unit, onClick: () -> Unit) {
     AppCard(onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
@@ -162,9 +219,50 @@ private fun DeviceRow(d: Device, onRename: () -> Unit, onClick: () -> Unit) {
                 d.isGateway -> Pill(t("الراوتر", "Router"), MaterialTheme.colorScheme.primary)
                 d.blocked -> Pill(t("محظور", "Blocked"), Danger)
                 d.isNew -> Pill(t("جديد", "New"), Warn)
+                unknown -> Pill(t("مش معروف", "Unknown"), Warn)
             }
         }
+        if (unknown) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(t("مش متسمّي ولا معلّم إنه معروف. لو مش تبعك احظره.", "Not named or marked as known. Block it if it isn't yours."),
+                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = onBlock) { Text(t("احظر", "Block"), color = Danger) }
+        }
     }
+}
+
+@Composable
+private fun BedtimeDialog(devices: List<Pair<String, String>>, chosen: Set<String>, start0: Int, end0: Int,
+                          onDismiss: () -> Unit, onSave: (List<Pair<String, String>>, Int, Int) -> Unit) {
+    var picked by remember { mutableStateOf(chosen) }
+    var start by remember { mutableStateOf(hm(start0)) }
+    var end by remember { mutableStateOf(hm(end0)) }
+    fun parse(s: String): Int? = Regex("^(\\d{1,2}):(\\d{2})$").find(s.trim())?.let { m ->
+        val h = m.groupValues[1].toInt(); val mi = m.groupValues[2].toInt(); if (h in 0..23 && mi in 0..59) h * 60 + mi else null
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(t("وقت النوم للأطفال", "Kids' bedtime")) },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(start, { start = it }, label = { Text(t("النت يقف", "Off at")) }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(end, { end = it }, label = { Text(t("يرجع", "Back at")) }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(6.dp))
+                if (devices.isEmpty()) Text(t("مفيش أجهزة ظاهرة بعنوان MAC. سجّل دخول للراوتر وحدّث القايمة.", "No devices with a MAC address yet. Sign in to the router and refresh."), style = MaterialTheme.typography.bodySmall)
+                devices.forEach { (mac, nm) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(mac in picked, { on -> picked = if (on) picked + mac else picked - mac })
+                        Text(nm, maxLines = 1)
+                    }
+                }
+                Text(t("كل يوم. لو «تغيير مباشر في الراوتر» مقفول، هيجيلك تنبيه في المعاد تقفلها بضغطة.", "Every day. If \"Direct router changes\" is off, you get a reminder at the time to do it in one tap."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            val ok = parse(start) != null && parse(end) != null
+            Button(enabled = ok, onClick = { onSave(devices.filter { it.first in picked }, parse(start)!!, parse(end)!!) }) { Text(t("حفظ", "Save")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("إلغاء", "Cancel")) } })
 }
 
 @Composable
