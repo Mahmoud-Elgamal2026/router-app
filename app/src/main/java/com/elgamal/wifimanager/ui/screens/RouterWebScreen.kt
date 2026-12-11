@@ -87,14 +87,14 @@ internal fun loginScript(user: String, pass: String): String {
 (function(u,p){
  function vis(e){return !!e && !e.disabled && (e.offsetWidth>0||e.offsetHeight>0||e.getClientRects().length>0);}
  function docs(d,out){out.push(d);var f=d.querySelectorAll('frame,iframe');for(var i=0;i<f.length;i++){try{var c=f[i].contentDocument;if(c)docs(c,out);}catch(x){}}return out;}
- function pick(d,ids,sel,test){for(var k=0;k<ids.length;k++){var e=d.getElementById(ids[k]);if(e)return e;}
-  var l=d.querySelectorAll(sel),any=null;for(var i=0;i<l.length;i++){if(test&&!test(l[i]))continue;if(vis(l[i]))return l[i];if(!any)any=l[i];}return any;}
+ function pick(d,ids,sel,test){var hid=null;for(var k=0;k<ids.length;k++){var e=d.getElementById(ids[k]);if(e){if(vis(e))return e;if(!hid)hid=e;}}
+  var l=d.querySelectorAll(sel),any=null;for(var i=0;i<l.length;i++){if(test&&!test(l[i]))continue;if(vis(l[i]))return l[i];if(!any)any=l[i];}return hid||any;}
  var all=docs(document,[]),pw=null,dd=document;
  for(var di=0;di<all.length&&!pw;di++){pw=pick(all[di],['Frm_Password','Password','password','txtPwd','pwd'],'input[type=password]');if(pw)dd=all[di];}
  if(!pw) return 'nofield';
  var us=pick(dd,['Frm_Username','Username','username','txtUser','user'],'input[type=text],input[type=email],input:not([type])');
- function setv(e,v){try{var ds=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');ds.set.call(e,v);}catch(x){e.value=v;}
-  ['input','change','keyup','blur'].forEach(function(n){try{e.dispatchEvent(new Event(n,{bubbles:true}));}catch(x){}});}
+ function setv(e,v){try{e.focus();}catch(x){}try{var ds=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');ds.set.call(e,v);}catch(x){e.value=v;}
+  ['keydown','keypress','input','keyup','change','blur'].forEach(function(n){try{e.dispatchEvent(n.indexOf('key')==0?new KeyboardEvent(n,{bubbles:true}):new Event(n,{bubbles:true}));}catch(x){}});}
  if(us&&us!==pw) setv(us,u); setv(pw,p);
  var b=pick(dd,['LoginId','loginBtn','login','btnLogin'],'input[type=submit],input[type=button],button,a',function(x){var t=((x.value||'')+' '+(x.innerText||x.textContent||'')).toLowerCase();return /log ?in|sign ?in|دخول|تسجيل/.test(t);});
  if(b){b.click();return 'clicked';}

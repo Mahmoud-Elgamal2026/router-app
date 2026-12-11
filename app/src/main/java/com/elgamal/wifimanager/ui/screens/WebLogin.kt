@@ -29,7 +29,7 @@ object WebLogin {
         object Ok : Outcome()
         data class NoPage(val detail: String) : Outcome()
         data class NoForm(val shape: String) : Outcome()
-        data class Rejected(val pageMessage: String) : Outcome()
+        data class Rejected(val pageMessage: String, val shape: String = "") : Outcome()
         /** The router answered on https with its own certificate, which the phone doesn't trust by itself. */
         data class Cert(val host: String, val fingerprint: String) : Outcome()
     }
@@ -157,12 +157,12 @@ object WebLogin {
                 val formGone = runCatching { wv.js(HAS_PASSWORD_BOX) }.getOrNull()?.contains("no") == true
                 if (!formGone && wait >= 5000L) {
                     val msg = runCatching { wv.js(PAGE_MESSAGE) }.getOrNull()?.replace("\n", " ")?.trim()?.trim('"').orEmpty()
-                    if (msg.isNotEmpty()) return@withContext Outcome.Rejected(msg)
+                    if (msg.isNotEmpty()) return@withContext Outcome.Rejected(msg, runCatching { wv.js(PAGE_SHAPE) }.getOrNull().orEmpty().take(300))
                 }
             }
             val formGone = runCatching { wv.js(HAS_PASSWORD_BOX) }.getOrNull()?.contains("no") == true
             if (formGone) return@withContext Outcome.NoPage("signed in on the page, but the app could not use that session " + events.joinToString(" "))
-            Outcome.Rejected(runCatching { wv.js(PAGE_MESSAGE) }.getOrNull()?.replace("\n", " ")?.trim().orEmpty())
+            Outcome.Rejected(runCatching { wv.js(PAGE_MESSAGE) }.getOrNull()?.replace("\n", " ")?.trim().orEmpty(), runCatching { wv.js(PAGE_SHAPE) }.getOrNull().orEmpty().take(300))
         } finally {
             closing.set(true)
             runCatching { wv.evaluateJavascript(NEUTER, null) }

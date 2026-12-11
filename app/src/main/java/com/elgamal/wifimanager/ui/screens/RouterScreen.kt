@@ -485,6 +485,7 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
             val details = "WebView: " + WebLogin.webViewVersion(ctx) + when (e) {
                 is WebLogin.Outcome.NoForm -> "\n" + e.shape
                 is WebLogin.Outcome.NoPage -> "\n" + e.detail
+                is WebLogin.Outcome.Rejected -> "\n" + e.shape
                 is WebLogin.Outcome.Cert -> "\ncert " + e.fingerprint.take(16)
                 else -> ""
             }
@@ -501,7 +502,7 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                 webError = null
                 signInNow()
             }
-            if (e is WebLogin.Outcome.NoForm || e is WebLogin.Outcome.NoPage) SecondaryButton(t("انسخ التفاصيل", "Copy details")) {
+            if (e is WebLogin.Outcome.NoForm || e is WebLogin.Outcome.NoPage || e is WebLogin.Outcome.Rejected) SecondaryButton(t("انسخ التفاصيل", "Copy details")) {
                 val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("router page", details))
             }
