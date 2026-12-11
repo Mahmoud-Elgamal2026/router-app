@@ -47,9 +47,11 @@ class RouterHttp(baseUrl: String, private val log: AttemptLog) {
             val ch = DigestAuth.parseChallenge(h) ?: return@authenticator null
             val req = response.request
             val uri = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
-            response.request.newBuilder().header("Authorization", DigestAuth.authorization(ch, u, p, req.method, uri)).build()
+            response.request.newBuilder().header("Authorization", DigestAuth.authorization(ch, u, p, req.method, uri, ++digestCount, java.util.UUID.randomUUID().toString().replace("-", "").take(16))).build()
         }
         .build()
+
+    private var digestCount = 0
 
     fun hasCookies(): Boolean = synchronized(cookies) { cookies.isNotEmpty() }
     fun clearCookies() = synchronized(cookies) { cookies.clear() }

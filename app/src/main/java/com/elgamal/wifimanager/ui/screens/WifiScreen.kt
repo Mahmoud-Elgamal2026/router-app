@@ -82,10 +82,10 @@ fun WifiScreen(vm: MainViewModel, go: (String) -> Unit) {
                     Text(if (link.isWifi) "${bandLabel(link.band)} · ${t("قناة", "channel")} ${link.channel ?: "—"} · ${link.wifiStandard ?: ""}" else t("اتصل بالواي فاي عشان تشوف التفاصيل", "Connect to Wi-Fi to see details"),
                         color = Color.White.copy(alpha = 0.85f))
                 }
-                if (link.rssi != null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${WifiMath.quality(link.rssi)}%", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                link.rssi?.let { rssi -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("${WifiMath.quality(rssi)}%", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                     Text("${link.rssi} dBm", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
-                }
+                } }
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

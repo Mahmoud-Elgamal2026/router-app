@@ -174,7 +174,7 @@ fun qrBitmap(text: String, size: Int = 720): Bitmap {
 }
 
 fun wifiQrText(ssid: String, password: String?, hidden: Boolean): String {
-    fun esc(s: String) = s.replace("\\", "\\\\").replace(";", "\;").replace(",", "\\,").replace(":", "\\:").replace("\"", "\\\"")
+    fun esc(s: String) = s.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace(":", "\\:").replace("\"", "\\\"")
     val type = if (password.isNullOrEmpty()) "nopass" else "WPA"
     return "WIFI:T:$type;S:${esc(ssid)};${if (!password.isNullOrEmpty()) "P:${esc(password)};" else ""}${if (hidden) "H:true;" else ""};"
 }
