@@ -80,10 +80,31 @@ class RouterManager(private val context: Context, private val store: Store) {
     fun reset() { adapter = null; adapterFor = null }
 
     suspend fun login(p: RouterProfile, password: String?): RouterAdapter = mutex.withLock {
-        val a = adapterFor(p)
+        val a = adapterFor(fixKind(p))
         val pass = password ?: savedPassword(p) ?: throw RouterException(FailReason.WRONG_PASSWORD, "no password")
         a.login(p.username, pass)
         a
+    }
+
+    /**
+     * The user's "try another way" tap: one more login with a given username, using the other variant of the
+     * router's login (other request order, plain or hashed password on old pages, trimmed spaces).
+     */
+    suspend fun loginAlternate(p: RouterProfile, username: String, password: String): RouterAdapter = mutex.withLock {
+        val a = adapterFor(fixKind(p))
+        if (a is ZteH188aAdapter) a.alternate = true
+        try { a.login(username.trim(), password) } finally { if (a is ZteH188aAdapter) a.alternate = false }
+        a
+    }
+
+    /** A profile saved as "other router" gets no app login; if the router's page shows it's a ZTE, switch it. */
+    private suspend fun fixKind(p: RouterProfile): RouterProfile {
+        if (p.adapterId != RouterKind.GENERIC.name) return p
+        val g = RouterDetector.detect(p.host) ?: return p
+        if (g.kind == RouterKind.GENERIC) return p
+        store.updateRouters { l -> l.map { if (it.id == p.id) it.copy(adapterId = g.kind.name) else it } }
+        reset()
+        return p.copy(adapterId = g.kind.name)
     }
 
     /** Make sure we are logged in (using the saved password). Used by background jobs. */
@@ -96,7 +117,7 @@ class RouterManager(private val context: Context, private val store: Store) {
     }
 
     suspend fun useBrowserSession(p: RouterProfile): Boolean {
-        val a = adapterFor(p)
+        val a = adapterFor(fixKind(p))
         return a is ZteH188aAdapter && a.useBrowserSession()
     }
 

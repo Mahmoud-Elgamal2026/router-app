@@ -35,7 +35,7 @@ data class WanInfo(val ip: String?, val status: String?, val type: String?, val 
 
 data class RouterInfo(val model: String?, val firmware: String?, val hardware: String?)
 
-enum class FailReason { WRONG_PASSWORD, LOCKED, OTHER_USER, UNREACHABLE, UNKNOWN_FIRMWARE, SESSION_EXPIRED, NOT_SUPPORTED, HTTP_ERROR, CANCELLED }
+enum class FailReason { WRONG_PASSWORD, LOCKED, OTHER_USER, UNREACHABLE, UNKNOWN_FIRMWARE, SESSION_EXPIRED, NOT_SUPPORTED, HTTP_ERROR, CANCELLED, LOGIN_NOT_CONFIRMED, TLS_ERROR }
 
 class RouterException(val reason: FailReason, val detail: String? = null, val lockSeconds: Int? = null) :
     Exception("$reason${detail?.let { ": $it" } ?: ""}")

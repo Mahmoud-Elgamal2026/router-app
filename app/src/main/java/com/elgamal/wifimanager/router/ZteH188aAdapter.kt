@@ -3,6 +3,7 @@ package com.elgamal.wifimanager.router
 import com.elgamal.wifimanager.core.Hashing
 import com.elgamal.wifimanager.core.Mac
 import com.elgamal.wifimanager.core.Xml
+import com.elgamal.wifimanager.core.ZteLogin
 
 /**
  * ZTE ZXHN H188A (Telecom Egypt / WE) and close relatives (H188A, H288A, F6600 family).
@@ -33,116 +34,162 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             // Per-device speed priority and per-device usage are not offered by the H188A firmware as far as public sources show.
         }
 
+    /**
+     * Set by the user's "try another way" tap: the next login uses the other request order, the plain-password
+     * form on old pages, and trims stray spaces. Every variant is still one router login per button press.
+     */
+    var alternate = false
+
+    private val ajax get() = mapOf("X-Requested-With" to "XMLHttpRequest", "Origin" to http.base.trimEnd('/'))
+
     override suspend fun login(username: String, password: String) {
         log.clear()
+        val pass = if (alternate) password.trim() else password
         log.add("router address", true, http.base)
+        log.add("username", true, username)
+        if (pass != password) log.add("password had spaces at the ends; trimmed", true)
+        if (password.isNotEmpty() && password != password.trim() && !alternate) log.add("password has spaces at the start or end", false)
         val first = http.get("/")
         log.add("open login page", first.ok, "HTTP ${first.code}")
         if (!first.ok && first.code != 401) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${first.code}")
 
+        // Do what the router's own login page does: old ".gch" pages carry Frm_Logintoken, newer Lua pages call loginData.
+        val gchPage = first.body.contains("Frm_Logintoken")
+        val strategies = if (gchPage) listOf(::loginGch, ::loginLua) else listOf(::loginLua, ::loginGch)
+        log.add("login page type", true, if (gchPage) "gch" else "lua")
+
         val errors = ArrayList<RouterException>()
-        for (strategy in listOf(::loginLua, ::loginGch)) {
+        for (strategy in strategies) {
             try {
-                strategy(username, password, first.body)
+                strategy(username, pass, first.body)
                 loggedIn = true
                 log.add("logged in", true, mode.name)
                 return
             } catch (e: RouterException) {
-                if (e.reason in setOf(FailReason.WRONG_PASSWORD, FailReason.LOCKED, FailReason.OTHER_USER, FailReason.UNREACHABLE)) throw e
+                if (e.reason in setOf(FailReason.WRONG_PASSWORD, FailReason.LOCKED, FailReason.OTHER_USER, FailReason.UNREACHABLE,
+                        FailReason.LOGIN_NOT_CONFIRMED, FailReason.TLS_ERROR)) throw e
                 errors.add(e)
             }
         }
-        throw RouterException(FailReason.UNKNOWN_FIRMWARE, errors.joinToString(" / ") { it.message ?: "" })
+        throw RouterException(FailReason.UNKNOWN_FIRMWARE, errors.joinToString(" / ") { it.detail ?: it.reason.name })
     }
 
-    /** Newer ZTE "Lua" web UI: login token is hashed with SHA-256 together with the password. */
+    /** Newer ZTE "Lua" web UI: the password is hashed with SHA-256 together with a one-time login token. */
     private suspend fun loginLua(user: String, pass: String, firstPage: String) {
-        val entry = http.get("/?_type=loginData&_tag=login_entry")
-        log.add("lua: login_entry", entry.ok, "HTTP ${entry.code} ${entry.body.take(120)}")
-        if (!entry.ok || !entry.body.contains("sess_token")) throw RouterException(FailReason.UNKNOWN_FIRMWARE, "no login_entry")
-        val sess = Regex("\"sess_token\"\\s*:\\s*\"([^\"]+)\"").find(entry.body)?.groupValues?.get(1)
-        lockSeconds(entry.body)?.let { if (it > 0) throw RouterException(FailReason.LOCKED, null, it) }
-
-        val tokRes = http.get("/?_type=loginData&_tag=login_token&_=${System.currentTimeMillis()}")
-        val token = Xml.firstTag(tokRes.body, "ajax_response_xml_root") ?: tokRes.body.trim().takeIf { it.length in 4..64 && !it.contains("<") }
-        log.add("lua: login_token", token != null, "HTTP ${tokRes.code}")
-        if (token == null) throw RouterException(FailReason.UNKNOWN_FIRMWARE, "no login_token")
+        suspend fun readEntry(): ZteLogin.Entry {
+            val entry = http.get("/?_type=loginData&_tag=login_entry", ajax)
+            log.add("lua: login_entry", entry.ok, "HTTP ${entry.code} ${entry.body.take(120)}")
+            val e = if (entry.ok) ZteLogin.parseEntry(entry.body) else null
+            if (e == null) throw RouterException(FailReason.UNKNOWN_FIRMWARE, "no login_entry")
+            e.lockSeconds?.let { if (it > 0) throw RouterException(FailReason.LOCKED, null, it) }
+            if (e.encrypted) log.add("lua: page uses an encrypted login", false, "not supported yet")
+            return e
+        }
+        suspend fun readToken(): String {
+            val tokRes = http.get("/?_type=loginData&_tag=login_token&_=${System.currentTimeMillis()}", ajax)
+            val token = Xml.firstTag(tokRes.body, "ajax_response_xml_root")?.trim()?.ifBlank { null }
+                ?: tokRes.body.trim().takeIf { it.length in 4..64 && !it.contains("<") }
+            log.add("lua: login_token", token != null, "HTTP ${tokRes.code}")
+            return token ?: throw RouterException(FailReason.UNKNOWN_FIRMWARE, "no login_token")
+        }
+        // The router's page reads login_entry when it opens and the token when Login is pressed; "another way" swaps them.
+        val entry: ZteLogin.Entry
+        val token: String
+        if (!alternate) { entry = readEntry(); token = readToken() } else { token = readToken(); entry = readEntry() }
+        if (entry.encrypted) throw RouterException(FailReason.UNKNOWN_FIRMWARE, "encrypted login")
 
         val form = linkedMapOf(
             "Username" to user,
             "Password" to Hashing.sha256Hex(pass + token),
             "action" to "login",
-            "_sessionTOKEN" to (sess ?: "")
+            "_sessionTOKEN" to (entry.sessToken ?: "")
         )
-        val res = http.postForm("/?_type=loginData&_tag=login_entry", form)
+        val res = http.postForm("/?_type=loginData&_tag=login_entry", form, ajax)
         log.add("lua: send login", res.ok, "HTTP ${res.code} ${res.body.take(160)}")
-        val body = res.body
-        when {
-            body.contains("e_exceed_max_user_preempt", true) || body.contains("preempt", true) ->
-                throw RouterException(FailReason.OTHER_USER)
-            lockSeconds(body)?.let { it > 0 } == true -> throw RouterException(FailReason.LOCKED, null, lockSeconds(body))
-            body.contains("loginErrMsg", true) && !body.contains("\"loginErrMsg\":\"\"") ->
-                throw RouterException(FailReason.WRONG_PASSWORD, Regex("\"loginErrMsg\"\\s*:\\s*\"([^\"]*)\"").find(body)?.groupValues?.get(1))
+        if (!res.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${res.code}")
+        val reply = ZteLogin.parseReply(res.body)
+        log.add("lua: router reply", reply is ZteLogin.Reply.Ok, reply.javaClass.simpleName)
+        when (reply) {
+            is ZteLogin.Reply.OtherUser -> throw RouterException(FailReason.OTHER_USER)
+            is ZteLogin.Reply.Locked -> throw RouterException(FailReason.LOCKED, null, reply.seconds)
+            is ZteLogin.Reply.Wrong -> throw RouterException(FailReason.WRONG_PASSWORD, reply.message)
+            is ZteLogin.Reply.Ok -> sessionToken = reply.sessToken ?: entry.sessToken
+            ZteLogin.Reply.Unknown -> {}
         }
-        sessionToken = Regex("\"sess_token\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1) ?: sess
         mode = Mode.LUA
-        // Confirm the session works.
-        val check = http.get("/?_type=menuView&_tag=localNetStatus&Menu3Location=0")
-        val okSession = check.ok && !check.body.contains("SessionTimeout") && !check.body.contains("login_entry")
-        log.add("lua: check session", okSession, "HTTP ${check.code}")
-        if (!okSession) throw RouterException(FailReason.WRONG_PASSWORD, "session not accepted")
+        // Like the browser: load the main page after login, then make sure a settings page really opens.
+        http.get("/")
+        if (!confirmLua()) {
+            if (reply is ZteLogin.Reply.Ok) throw RouterException(FailReason.LOGIN_NOT_CONFIRMED, "router accepted the login but pages did not open")
+            throw RouterException(FailReason.UNKNOWN_FIRMWARE, "unknown login reply")
+        }
     }
 
-    /** Older ".gch" web UI: hidden Frm_Logintoken fields, random number + SHA-256. */
+    private suspend fun confirmLua(): Boolean {
+        val view = http.get("/?_type=menuView&_tag=statusMgr&Menu3Location=0", ajax)
+        ZteLogin.sessionToken(view.body)?.let { sessionToken = it }
+        val data = http.get("/?_type=menuData&_tag=devmgr_statusmgr_lua.lua&_=${System.currentTimeMillis()}", ajax)
+        ZteLogin.sessionToken(data.body)?.let { sessionToken = it }
+        val ok = ZteLogin.isDataReply(data.body) ||
+            (ZteLogin.isSignedInPage(view.code, view.body) && !ZteLogin.sessionTimedOut(data.body) && !ZteLogin.looksLikeLoginPage(data.body))
+        log.add("lua: check session", ok, "view HTTP ${view.code}, data HTTP ${data.code}${Xml.zteError(data.body)?.let { " $it" } ?: ""}")
+        return ok
+    }
+
+    /** Older ".gch" web UI: hidden Frm_Logintoken fields, random number + SHA-256 (or the plain password). */
     private suspend fun loginGch(user: String, pass: String, firstPage: String) {
+        fun tokens(page: String): Pair<String?, String> {
+            val lt = Regex("Frm_Logintoken\"\\)\\.value\\s*=\\s*\"([^\"]*)\"").find(page)?.groupValues?.get(1)
+                ?: Regex("name=\"Frm_Logintoken\"[^>]*value=\"([^\"]*)\"").find(page)?.groupValues?.get(1)
+                ?: Regex("id=\"Frm_Logintoken\"[^>]*value=\"([^\"]*)\"").find(page)?.groupValues?.get(1)
+            val ct = Regex("Frm_Loginchecktoken\"\\)\\.value\\s*=\\s*\"([^\"]*)\"").find(page)?.groupValues?.get(1)
+                ?: Regex("name=\"Frm_Loginchecktoken\"[^>]*value=\"([^\"]*)\"").find(page)?.groupValues?.get(1) ?: ""
+            return lt to ct
+        }
         val page = if (firstPage.contains("Frm_Logintoken")) firstPage else http.get("/").body
-        val logintoken = Regex("Frm_Logintoken\"\\)\\.value\\s*=\\s*\"([^\"]*)\"").find(page)?.groupValues?.get(1)
-            ?: Regex("name=\"Frm_Logintoken\"[^>]*value=\"([^\"]*)\"").find(page)?.groupValues?.get(1)
+        val (logintoken, check) = tokens(page)
         log.add("gch: login form", logintoken != null)
         if (logintoken == null) throw RouterException(FailReason.UNKNOWN_FIRMWARE, "no Frm_Logintoken")
-        val check = Regex("Frm_Loginchecktoken\"\\)\\.value\\s*=\\s*\"([^\"]*)\"").find(page)?.groupValues?.get(1) ?: ""
+        // The page's own script decides between the hashed and the plain password.
+        val pageHashes = page.contains("sha256", true) || page.contains("UserRandomNum")
+        val hashed = if (alternate) !pageHashes else pageHashes
         val rand = Hashing.randomDigits(8)
-        val form = linkedMapOf(
-            "action" to "login",
-            "Username" to user,
-            "Password" to Hashing.sha256Hex(pass + rand),
-            "Frm_Logintoken" to logintoken,
-            "UserRandomNum" to rand,
-            "Frm_Loginchecktoken" to check
-        )
+        val form = linkedMapOf("frashnum" to "", "action" to "login", "Username" to user,
+            "Password" to if (hashed) Hashing.sha256Hex(pass + rand) else pass,
+            "Frm_Logintoken" to logintoken, "UserRandomNum" to rand, "Frm_Loginchecktoken" to check)
         val res = http.postForm("/", form)
-        log.add("gch: send login", res.ok, "HTTP ${res.code}")
+        log.add(if (hashed) "gch: send login (hashed)" else "gch: send login (plain)", res.ok, "HTTP ${res.code}")
         if (res.body.contains("Frm_Logintoken")) {
-            // Some firmware wants the plain password instead of the hash.
-            val plain = HashMap(form).apply { put("Password", pass) }
-            val res2 = http.postForm("/", plain)
-            log.add("gch: send login (plain)", res2.ok, "HTTP ${res2.code}")
-            if (res2.body.contains("Frm_Logintoken")) {
-                if (res2.body.contains("lock", true)) throw RouterException(FailReason.LOCKED)
-                throw RouterException(FailReason.WRONG_PASSWORD)
-            }
+            if (res.body.contains("lock", true)) throw RouterException(FailReason.LOCKED)
+            throw RouterException(FailReason.WRONG_PASSWORD)
         }
         val tpl = http.get("/template.gch")
+        val ok = tpl.ok && !tpl.body.contains("Frm_Logintoken") && !ZteLogin.looksLikeLoginPage(tpl.body)
+        log.add("gch: check session", ok, "HTTP ${tpl.code}")
+        if (!ok) throw RouterException(FailReason.LOGIN_NOT_CONFIRMED, "gch pages did not open")
         sessionToken = Regex("session_token\\s*=\\s*\"([^\"]+)\"").find(tpl.body)?.groupValues?.get(1)
         mode = Mode.GCH
     }
 
     /** The user signed in on the real router page inside the app; borrow that session. */
     suspend fun useBrowserSession(): Boolean {
+        log.clear()
         if (!http.importWebViewCookies()) return false
-        val check = http.get("/?_type=menuView&_tag=localNetStatus&Menu3Location=0")
-        val ok = check.ok && !check.body.contains("SessionTimeout") && !check.body.contains("login_entry")
-        log.add("browser session check", ok, "HTTP ${check.code}")
+        http.get("/")
+        var ok = confirmLua()
+        if (!ok) {
+            val tpl = http.get("/template.gch")
+            ok = tpl.ok && !tpl.body.contains("Frm_Logintoken") && !ZteLogin.looksLikeLoginPage(tpl.body) && tpl.body.isNotBlank()
+            log.add("browser session check (gch)", ok, "HTTP ${tpl.code}")
+        }
+        log.add("browser session", ok)
         if (ok) { loggedIn = true; mode = Mode.BROWSER }
         return ok
     }
 
-    private fun lockSeconds(body: String): Int? =
-        Regex("\"lockingTime\"\\s*:\\s*\"?(\\d+)").find(body)?.groupValues?.get(1)?.toIntOrNull()
-
     private suspend fun menuData(view: String, tag: String): String {
-        http.get("/?_type=menuView&_tag=$view&Menu3Location=0")
-        val r = http.get("/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}")
+        http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
+        val r = http.get("/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}", ajax)
         val err = Xml.zteError(r.body)
         log.add("read $tag", r.ok && err == null, "HTTP ${r.code}${err?.let { " $it" } ?: ""}")
         if (err != null && err.contains("SessionTimeout", true)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
@@ -275,8 +322,8 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     }
 
     private suspend fun apply(view: String, tag: String, form: Map<String, String>) {
-        http.get("/?_type=menuView&_tag=$view&Menu3Location=0")
-        val r = http.postForm("/?_type=menuData&_tag=$tag", form)
+        http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
+        val r = http.postForm("/?_type=menuData&_tag=$tag", form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }, ajax)
         val err = Xml.zteError(r.body)
         log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: ""}")
         if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code}")

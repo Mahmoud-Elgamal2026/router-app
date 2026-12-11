@@ -53,18 +53,28 @@ class RouterHttp(baseUrl: String, private val log: AttemptLog) {
 
     private var digestCount = 0
 
+    /** The same browser identity as the in-app router page, so a borrowed session looks the same to the router. */
+    private val userAgent: String by lazy {
+        try { android.webkit.WebSettings.getDefaultUserAgent(com.elgamal.wifimanager.app.WifiApp.instance) } catch (e: Throwable) { null }
+            ?: "Mozilla/5.0 (Linux; Android) RouterApp"
+    }
+
     fun hasCookies(): Boolean = synchronized(cookies) { cookies.isNotEmpty() }
     fun clearCookies() = synchronized(cookies) { cookies.clear() }
 
     /** After the user signs in on the real router page inside the app, reuse that session here. */
     fun importWebViewCookies(): Boolean {
-        val raw = try { CookieManager.getInstance().getCookie(base) } catch (e: Exception) { null } ?: return false
+        val cm = try { CookieManager.getInstance() } catch (e: Exception) { null }
+        try { cm?.flush() } catch (_: Exception) {}
+        val raw = listOf(base, base.trimEnd('/'), base.replaceFirst("http://", "https://"))
+            .firstNotNullOfOrNull { u -> try { cm?.getCookie(u)?.takeIf { it.isNotBlank() } } catch (e: Exception) { null } }
+        if (raw == null) { log.add("import browser session", false, "no cookies from the router page"); return false }
         val url = base.toHttpUrl()
         val parsed = raw.split(";").mapNotNull { part ->
             val kv = part.trim()
             if (kv.isEmpty() || !kv.contains("=")) null else Cookie.parse(url, "$kv; Path=/")
         }
-        synchronized(cookies) { parsed.forEach { cookies[it.name] = it } }
+        synchronized(cookies) { if (parsed.isNotEmpty()) cookies.clear(); parsed.forEach { cookies[it.name] = it } }
         log.add("import browser session", parsed.isNotEmpty(), "${parsed.size} cookie(s)")
         return parsed.isNotEmpty()
     }
@@ -88,7 +98,7 @@ class RouterHttp(baseUrl: String, private val log: AttemptLog) {
 
     private suspend fun exec(req: Request): Res = withContext(Dispatchers.IO) {
         try {
-            client.newCall(req.newBuilder().header("Referer", base).header("User-Agent", "Mozilla/5.0 (Linux; Android) RouterApp").build())
+            client.newCall(req.newBuilder().header("Referer", base).header("User-Agent", userAgent).build())
                 .execute().use { r: Response -> Res(r.code, r.body?.string() ?: "", r.headers.toMultimap()) }
         } catch (e: UnknownHostException) {
             throw RouterException(FailReason.UNREACHABLE, e.message)
@@ -96,6 +106,9 @@ class RouterHttp(baseUrl: String, private val log: AttemptLog) {
             throw RouterException(FailReason.UNREACHABLE, e.message)
         } catch (e: SocketTimeoutException) {
             throw RouterException(FailReason.UNREACHABLE, "timeout")
+        } catch (e: javax.net.ssl.SSLException) {
+            // Never bypass certificate checks; tell the user the router wants https with a certificate we can't trust.
+            throw RouterException(FailReason.TLS_ERROR, e.message)
         } catch (e: IOException) {
             throw RouterException(FailReason.HTTP_ERROR, e.message)
         }

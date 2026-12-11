@@ -90,19 +90,29 @@ import com.elgamal.wifimanager.ui.t
 import com.elgamal.wifimanager.ui.theme.Danger
 import com.elgamal.wifimanager.ui.theme.Good
 import com.elgamal.wifimanager.ui.theme.Warn
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import com.elgamal.wifimanager.core.ZteLogin
 import kotlinx.coroutines.launch
 
 @Composable
 fun routerErrorText(e: RouterException): String = when (e.reason) {
-    FailReason.WRONG_PASSWORD -> t("كلمة السر غلط. المطلوب كلمة سر صفحة الراوتر اللي على الاستيكر تحت الراوتر (مش كلمة سر الواي فاي).", "Wrong password. Use the router page password from the sticker under the router (not the Wi-Fi password).")
+    FailReason.WRONG_PASSWORD -> if (e.detail == "no password") t("اكتب كلمة سر صفحة الراوتر الأول.", "Type the router page password first.")
+        else t("الراوتر نفسه رد إن اسم المستخدم أو كلمة السر مش مظبوطين", "The router itself said the username or password is wrong") +
+            (e.detail?.takeIf { it.isNotBlank() }?.let { t(" (رسالة الراوتر: $it)", " (router says: $it)") } ?: "") +
+            t(". اتأكد إن اسم المستخدم زي اللي بتكتبه في كروم (غالبًا admin)، وإن كلمة السر هي بتاعة صفحة الراوتر مش الواي فاي. لو نفس البيانات بتفتح في كروم، دوس «جرّب تاني بطريقة تانية».",
+              ". Check the username matches what you use in Chrome (usually admin) and the password is the router page one, not Wi-Fi. If the same details open in Chrome, tap \"Try another way\".")
     FailReason.LOCKED -> t("الراوتر قفل الدخول مؤقتًا بعد محاولات كتير${e.lockSeconds?.let { "، استنى $it ثانية" } ?: ""}.", "The router locked sign-in after too many tries${e.lockSeconds?.let { "; wait $it seconds" } ?: ""}.")
     FailReason.OTHER_USER -> t("في حد تاني فاتح صفحة الراوتر دلوقتي. اقفلها من الجهاز التاني أو استنى ٥ دقايق.", "Someone else has the router page open. Close it on the other device or wait 5 minutes.")
-    FailReason.UNREACHABLE -> t("مش قادر أوصل للراوتر على العنوان ده. اتأكد إنك على الواي فاي بتاعه وجرب «اكتشف».", "Can't reach the router at this address. Make sure you're on its Wi-Fi and try \"Detect\".")
+    FailReason.UNREACHABLE -> t("مش قادر أوصل للراوتر على العنوان ده (مش مشكلة كلمة سر). اتأكد إنك على الواي فاي بتاعه، وإن العنوان 192.168.1.1، وجرب «اكتشف».", "Can't reach the router at this address (not a password problem). Make sure you're on its Wi-Fi, the address is 192.168.1.1, and try \"Detect\".")
     FailReason.UNKNOWN_FIRMWARE -> t("نسخة برنامج الراوتر دي مختلفة عن المعروف. سجّل دخول من «صفحة الراوتر» جوه التطبيق، وابعتلي «ملف التشخيص» عشان أضيف دعمها.", "This router firmware is different from the known ones. Sign in on the router page inside the app, and send the diagnostic file so support can be added.")
     FailReason.SESSION_EXPIRED -> t("الجلسة خلصت. سجّل دخول تاني.", "Session expired. Sign in again.")
     FailReason.NOT_SUPPORTED -> t("الراوتر ده مش بيدعم الخاصية دي من التطبيق. تقدر تعملها من صفحة الراوتر.", "This router doesn't support that from the app. You can do it on the router page.")
     FailReason.HTTP_ERROR -> t("الراوتر رد بخطأ: ${e.detail ?: ""}", "The router returned an error: ${e.detail ?: ""}")
     FailReason.CANCELLED -> t("اتلغت.", "Cancelled.")
+    FailReason.LOGIN_NOT_CONFIRMED -> t("الراوتر قبل اسم المستخدم وكلمة السر، بس صفحات الإعدادات ما فتحتش للتطبيق. يعني المشكلة في طريقة التطبيق مع نسخة راوترك، مش في كلمة السر. دوس «جرّب تاني بطريقة تانية»، أو «ادخل من صفحة الراوتر» والتطبيق يكمل من جلستك.",
+        "The router accepted the username and password, but its settings pages didn't open for the app. So the problem is the app's method with your firmware, not your password. Tap \"Try another way\", or use the router page and the app continues from that session.")
+    FailReason.TLS_ERROR -> t("الراوتر طالب اتصال مشفّر (https) بشهادة التطبيق مش قادر يثق فيها، والتطبيق مش هيتخطى الحماية دي. ادخل من «صفحة الراوتر».",
+        "The router wants an encrypted (https) connection with a certificate the app can't trust, and the app won't skip that check. Use the router page.")
 }
 
 private fun copy(ctx: Context, text: String) {
@@ -367,8 +377,10 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
         }
         if (scanError) Text(t("ما قدرتش أقرا البيانات. قرّب الموبايل من الاستيكر ونوّر كويس، أو اكتبها بإيدك.",
             "Couldn't read the details. Hold the phone closer with good light, or type them in."), color = Warn, style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(user, { user = it }, label = { Text(t("اسم المستخدم", "Username")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(user, { user = it }, label = { Text(t("اسم المستخدم", "Username")) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None))
         OutlinedTextField(pass, { pass = it; fromLabel = null }, label = { Text(t("كلمة سر الراوتر", "Router password")) }, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
             visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = { IconButton(onClick = { show = !show }) { Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, null) } })
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -378,6 +390,25 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
             Text(t("كلمة السر اللي على الاستيكر ما نفعتش، فغالبًا اتغيّرت قبل كده. اكتب كلمة السر اللي غيّرتها، أو ادخل من «صفحة الراوتر». لو نسيتها خالص، الحل ضبط المصنع من زرار Reset في ظهر الراوتر، وده بيمسح إعدادات النت وممكن تحتاج WE يرجّعوها.",
                 "The sticker password didn't work, so it was probably changed. Type the password you set, or use the router page. If you've forgotten it, the only way is a factory reset with the Reset button on the back, which erases the internet settings."),
                 color = Danger, style = MaterialTheme.typography.bodySmall)
+        }
+        val err = state.error?.reason
+        if (!state.busy && pass.isNotEmpty() && err in setOf(FailReason.WRONG_PASSWORD, FailReason.LOGIN_NOT_CONFIRMED, FailReason.UNKNOWN_FIRMWARE, FailReason.HTTP_ERROR)) {
+            val alt = ZteLogin.alternateUsername(user)
+            fun tryAlt(u: String) {
+                vm.routerRun { s ->
+                    vm.wa.routers.loginAlternate(p, u, pass)
+                    vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, u.trim(), if (rememberMe) pass.trim() else null, rememberMe, link, p.id)
+                    s
+                }.invokeOnCompletion { vm.refreshRouter() }
+            }
+            Text(t("جرّب تاني بطريقة تانية", "Try another way"), fontWeight = FontWeight.Medium)
+            Text(t("كل زرار هنا محاولة دخول واحدة. الراوتر ممكن يقفل الدخول دقيقة لو المحاولات الغلط كترت.",
+                "Each button is one sign-in attempt. The router may lock sign-in for a minute after several wrong tries."),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton(t("نفس البيانات بطريقة تانية", "Same details, other method")) { tryAlt(user) }
+                SecondaryButton(t("جرّب باسم $alt", "Try username $alt")) { user = alt; tryAlt(alt) }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton(t("دخول", "Sign in"), enabled = pass.isNotEmpty() && user.isNotBlank() && !state.busy) {

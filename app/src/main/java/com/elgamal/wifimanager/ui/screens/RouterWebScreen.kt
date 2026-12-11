@@ -113,7 +113,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                 Text(
                     when {
                         n == "ok" -> t("اتملت. راجعها واضغط «تطبيق» أو «Apply» في صفحة الراوتر.", "Filled. Check them and press the router's Apply.")
-                        n == "x" -> t("لسه مش داخل، أو نوع الراوتر ده ما بيسمحش. كمّل من الصفحة نفسها.", "Not signed in yet, or this router doesn't allow it. Continue on the page itself.")
+                        n == "x" -> t("التطبيق لسه مش شايف إنك داخل. اتأكد إنك سجلت دخول وشايف صفحة الإعدادات، ودوس «تم» تاني. لو فضلت كده، انسخ التقرير من شاشة الراوتر وابعتهولي.", "The app can't see a signed-in session yet. Make sure you're signed in and see the settings page, then tap Done again. If it stays like this, copy the report from the router screen and send it.")
                         n.startsWith("missing:") -> t("مش لاقي الخانات دي في الصفحة المفتوحة: ${n.removePrefix("missing:")}. افتح الصفحة الصح وجرب تاني.", "Couldn't find these fields on the open page: ${n.removePrefix("missing:")}. Open the right page and try again.")
                         else -> t("ما قدرتش أقرا الصفحة.", "Couldn't read the page.")
                     },
