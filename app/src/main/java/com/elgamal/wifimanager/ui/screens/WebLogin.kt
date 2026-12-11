@@ -82,12 +82,21 @@ object WebLogin {
 
             // The login form is built by script: wait for it, then fill it and press the router's own login button.
             var res: String? = null
+            // If the router page is already signed in (a session from earlier), there is no form: use that session.
+            suspend fun alreadyIn(): Boolean {
+                runCatching { CookieManager.getInstance().flush() }
+                return runCatching { signedIn() }.getOrDefault(false)
+            }
             for (i in 0 until 25) {
                 res = wv.js(loginScript(user, pass))
                 if (res == "clicked" || res == "submitted" || res == "nobutton") break
+                if (res == "nofield" && (i == 3 || i == 12) && alreadyIn()) return@withContext Outcome.Ok
                 delay(800)
             }
-            if (res != "clicked" && res != "submitted") return@withContext Outcome.NoForm(runCatching { wv.js(PAGE_SHAPE) }.getOrNull().orEmpty().take(400))
+            if (res != "clicked" && res != "submitted") {
+                if (alreadyIn()) return@withContext Outcome.Ok
+                return@withContext Outcome.NoForm(runCatching { wv.js(PAGE_SHAPE) }.getOrNull().orEmpty().take(400))
+            }
             for (wait in listOf(2500L, 3000L, 4000L, 5000L)) {
                 delay(wait)
                 runCatching { CookieManager.getInstance().flush() }

@@ -6,6 +6,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CoreTest {
+    @Test fun generatedPasswordsNeverHang() {
+        for (len in listOf(8, 10, 12, 14, 16)) {
+            repeat(50) {
+                val p = com.elgamal.wifimanager.net.PasswordCheck.generate(len)
+                assertEquals(len, p.length)
+                val st = com.elgamal.wifimanager.net.PasswordCheck.check(p).strength
+                assertTrue("$len $st", st == com.elgamal.wifimanager.net.PasswordCheck.Strength.OK || st == com.elgamal.wifimanager.net.PasswordCheck.Strength.STRONG)
+            }
+        }
+    }
+
     @Test fun subnet() {
         val hosts = Ipv4.hostsInSubnet("192.168.1.37", 24)
         assertEquals(254, hosts.size)

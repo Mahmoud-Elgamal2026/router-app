@@ -37,9 +37,13 @@ object PasswordCheck {
     fun generate(length: Int = 14): String {
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#%+=!"
         val rnd = java.security.SecureRandom()
-        while (true) {
-            val s = (0 until length).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
-            if (check(s).strength == Strength.STRONG) return s
+        // STRONG needs 14+ characters; shorter passwords only need to reach OK. Bounded, so it can never hang.
+        val want = if (length >= 14) Strength.STRONG else Strength.OK
+        var s = ""
+        repeat(500) {
+            s = (0 until length).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
+            if (check(s).strength.ordinal >= want.ordinal) return s
         }
+        return s
     }
 }

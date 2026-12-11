@@ -127,6 +127,15 @@ def mock(path):
     try: return urllib.request.urlopen(MOCK + path, timeout=5).read().decode()
     except Exception as e: return f"ERR {e}"
 
+def other_anr_dialog():
+    """Another app's "isn't responding" box (not ours): press Wait so it stops covering the screen."""
+    nodes = dump()
+    box = find(["isn't responding", "لا يستجيب"], nodes)
+    if box and not any(w in box.text for w in ["My Router", "راوتري"]):
+        log("  (closed another app's not-responding box: " + box.text[:60] + ")")
+        w = find(["Wait", "انتظار"], nodes)
+        if w: tap(w, 1.0)
+
 def crash_gate(where):
     c, text = crashed()
     if c:
@@ -134,7 +143,8 @@ def crash_gate(where):
         with open(f"{OUT}/crash.txt", "a") as f: f.write(f"--- {where}\n{text}\n")
         adb("logcat", "-b", "crash", "-c"); launch()
         return False
-    if anr() or find(["isn't responding", "لا يستجيب"], dump()):
+    other_anr_dialog()
+    if anr() or find(["My Router isn't responding", "راوتري isn't responding", "راوتري لا يستجيب"], dump()):
         check(f"no ANR ({where})", False)
         am = adb("logcat", "-d", "-s", "ActivityManager:E")
         log("  ANR reason: " + " / ".join(l for l in am.splitlines() if "ANR" in l or "Reason" in l)[:600])
@@ -154,6 +164,7 @@ SKIP = ["حذف", "Delete", "خروج", "Sign out", "ضبط المصنع", "Fact
         "تحسين استهلاك البطارية", "battery"]
 
 def tab(name):
+    other_anr_dialog()
     words = dict(TABS)[name]
     for _ in range(3):
         nodes = dump()
@@ -172,7 +183,9 @@ def crawl(where, max_taps=40):
         nodes = dump()
         base_sig = visible_signature(nodes)
         targets = [n for n in nodes if n.clickable and n.enabled and n.pkg == PKG and n.y < 2150 and n.b[3] - n.b[1] > 20]
-        if page == 0: log(f"  {where}: {len(targets)} buttons on screen: " + ", ".join(t.label[:20] for t in targets)[:400])
+        if page == 0:
+            log(f"  {where}: {len(targets)} buttons on screen: " + ", ".join(t.label[:20] for t in targets)[:400])
+            if not targets: log("    focus: " + focus_pkg()[1][:160] + " | screen: " + all_text(nodes)[:300])
         for t in targets:
             key = (t.label or t.cls) + f"@{page}"
             if key in seen or any(s in t.label for s in SKIP) or t.y > 2050: continue
@@ -299,7 +312,7 @@ mock("/__mode?m=late"); ok_late = sign_in("Test-Pass-123", True, "login-late-for
 # 3) signed-in router screen: data shown, then every button
 if ok_late:
     nodes = dump(); txt = all_text(nodes)
-    for _ in range(4):
+    for _ in range(8):
         scroll_down(); txt += " | " + all_text(dump())
     check("router shows model", "ZXHN H188A" in txt or "H188A" in txt)
     check("router shows Wi-Fi networks", "Test_Home" in txt)
