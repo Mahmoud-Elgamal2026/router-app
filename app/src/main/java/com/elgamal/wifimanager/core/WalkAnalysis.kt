@@ -62,6 +62,8 @@ object WalkAnalysis {
     const val STRONG = -67
     const val MEDIUM = -75
     const val CELL_M = 1.0
+    /** router signal an access point should still get at its spot (unless it is cabled) */
+    const val GOOD_BACKHAUL = -65
 
     fun strength(rssi: Int): Strength = when {
         rssi >= STRONG -> Strength.STRONG
@@ -181,7 +183,7 @@ object WalkAnalysis {
     /** Walked cell closest to [target] where the router itself is still strong (a good AP spot). */
     fun goodBackhaulSpot(cells: List<WalkCell>, routerKey: String?, target: Pair<Double, Double>): WalkSpot? {
         if (routerKey == null) return null
-        val ok = cells.filter { (it.heard[routerKey] ?: -100) >= STRONG }
+        val ok = cells.filter { (it.heard[routerKey] ?: -100) >= GOOD_BACKHAUL }
         val best = ok.minByOrNull { val c = center(it); hypot(c.first - target.first, c.second - target.second) } ?: return null
         val c = center(best)
         return spot(c.first, c.second)
@@ -345,6 +347,11 @@ object FloorPlanner {
         return WalkRoom(index, x0, y0, x1, y1, if (r.isEmpty()) -92 else r.average().roundToInt(), pts.size)
     }
 
+    /** The room a point is in, or the nearest one. */
+    fun roomAt(plan: FloorPlan, x: Double, y: Double): WalkRoom? =
+        plan.rooms.filter { it.contains(x, y) }.minByOrNull { (it.maxX - it.minX) * (it.maxY - it.minY) }
+            ?: plan.rooms.minByOrNull { hypot(it.cx - x, it.cy - y) }
+
     fun plan(samples: List<WalkSample>): FloorPlan {
         val pts = resample(samples)
         if (pts.isEmpty()) return FloorPlan(emptyList(), emptyList())
@@ -396,5 +403,84 @@ object FloorPlanner {
             prev = r
         }
         return FloorPlan(numbered, links.toList())
+    }
+}
+
+/** Finds the LAN address of a router / access point heard during the walk, from devices with known MACs. */
+object SourceIp {
+    private fun keyNum(key: String): Long? = key.split(":").takeIf { it.size == 4 }?.fold(0L) { acc, h -> (acc shl 8) + (h.toIntOrNull(16) ?: return null) }
+
+    /**
+     * [candidates] are (ip, mac). A device's own MAC usually shares the middle of the radio's BSSID,
+     * sometimes off by one in the last octet that carries over, so the key may be one apart.
+     */
+    fun match(sourceKey: String, candidates: List<Pair<String, String>>): String? {
+        val want = keyNum(sourceKey) ?: return null
+        var best: String? = null
+        var bestDiff = Long.MAX_VALUE
+        for ((ip, mac) in candidates) {
+            val k = WalkAnalysis.sourceKey(mac) ?: continue
+            val d = kotlin.math.abs((keyNum(k) ?: continue) - want)
+            if (d <= 1 && d < bestDiff) { best = ip; bestDiff = d }
+        }
+        return best
+    }
+}
+
+enum class CompareVerdict { BETTER, WORSE, SAME }
+
+data class RoomChange(val room: WalkRoom, val oldRssi: Int?) {
+    val old get() = oldRssi?.let { WalkAnalysis.strength(it) }
+}
+
+data class SourceChange(val key: String, val oldRssi: Int?, val newRssi: Int?)
+
+data class ScanCompare(
+    val oldStrongPct: Int, val newStrongPct: Int,
+    val oldWeakPct: Int, val newWeakPct: Int,
+    val oldAvg: Int, val newAvg: Int,
+    val rooms: List<RoomChange>,
+    val sources: List<SourceChange>,
+    val verdict: CompareVerdict
+)
+
+/** Compares two walks that both started next to the router. */
+object ScanComparer {
+    private fun avgRssi(cells: List<WalkCell>) = if (cells.isEmpty()) -92 else cells.map { it.rssi }.average().roundToInt()
+
+    /** average strength of each source over the walk, from every reading of it */
+    fun sourceAverages(samples: List<WalkSample>): Map<String, Int> {
+        val all = HashMap<String, MutableList<Int>>()
+        samples.forEach { s ->
+            s.heard.forEach { (k, v) -> all.getOrPut(k) { ArrayList() }.add(v) }
+            if (s.sourceKey != null && s.rssi != null && s.sourceKey !in s.heard) all.getOrPut(s.sourceKey) { ArrayList() }.add(s.rssi)
+        }
+        return all.mapValues { it.value.average().roundToInt() }
+    }
+
+    /** signal the old walk measured around a room of the new one (inside it, or within 1.5 m) */
+    private fun oldAround(room: WalkRoom, old: List<WalkSample>): Int? {
+        val r = old.filter { room.contains(it.x, it.y) }.ifEmpty { old.filter { room.contains(it.x, it.y, 1.5) } }.mapNotNull { it.rssi }
+        return if (r.isEmpty()) null else r.average().roundToInt()
+    }
+
+    fun compare(old: List<WalkSample>, new: List<WalkSample>, keys: List<String>): ScanCompare {
+        val vo = WalkAnalysis.verdict(old)
+        val vn = WalkAnalysis.verdict(new)
+        val ao = avgRssi(WalkAnalysis.cells(old))
+        val an = avgRssi(WalkAnalysis.cells(new))
+        val plan = FloorPlanner.plan(new)
+        val rooms = plan.rooms.map { RoomChange(it, oldAround(it, old)) }
+        val so = sourceAverages(old)
+        val sn = sourceAverages(new)
+        val sources = keys.map { SourceChange(it, so[it], sn[it]) }
+        // a few dB either way, or a few percent more weak area, is just noise between two walks
+        val score = (an - ao) + (vo.weakPct - vn.weakPct) / 5.0
+        val verdict = when {
+            score >= 3.0 -> CompareVerdict.BETTER
+            score <= -3.0 -> CompareVerdict.WORSE
+            else -> CompareVerdict.SAME
+        }
+        return ScanCompare(vo.strongPct, vn.strongPct, vo.weakPct, vn.weakPct, ao, an, rooms, sources, verdict)
     }
 }

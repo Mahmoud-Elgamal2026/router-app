@@ -83,6 +83,10 @@ interface RouterAdapter {
     suspend fun wan(): WanInfo = unsupported()
     suspend fun reboot(): Unit = unsupported()
     suspend fun factoryReset(): Unit = unsupported()
+    /** Pages the settings optimizer reads (Wi-Fi radio, security, WPS, UPnP, remote access). */
+    suspend fun tunePages(): List<TunePage> = unsupported()
+    /** Writes values back to where [TuneField] was read, the way the router's own page does. */
+    suspend fun writeFields(changes: List<Pair<TuneField, String>>): Unit = unsupported()
     /** Raw pages for the diagnostic export. Redacted by the caller before saving. */
     suspend fun dumpPages(): Map<String, String> = emptyMap()
 }

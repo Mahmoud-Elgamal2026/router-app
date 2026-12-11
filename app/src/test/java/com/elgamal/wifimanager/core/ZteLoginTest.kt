@@ -70,3 +70,38 @@ class SpeedVerdictTest {
         assertTrue(SpeedVerdict.position(30.0) in 0.375..0.5)
     }
 }
+
+class RouterTunerTest {
+    private fun page(view: String, objs: Map<String, List<Map<String, String>>>) = com.elgamal.wifimanager.router.TunePage(view, "$view.lua", objs)
+
+    @org.junit.Test fun suggestsSaferAndClearerSettings() {
+        val pages = listOf(
+            page("wlanAdvanced", mapOf("OBJ_WLANSETTING_ID" to listOf(
+                mapOf("_InstID" to "DEV.WIFI.RD1", "Band" to "2.4GHz", "Channel" to "6", "BandWidth" to "20/40MHz", "TxPower" to "60"),
+                mapOf("_InstID" to "DEV.WIFI.RD2", "Band" to "5GHz", "Channel" to "0", "BandWidth" to "80MHz", "TxPower" to "100")))),
+            page("wlanBasic", mapOf("OBJ_WLANAP_ID" to listOf(
+                mapOf("_InstID" to "DEV.WIFI.AP1", "ESSID" to "Home", "Enable" to "1", "BeaconType" to "WPAand11i", "WPAEncryptionModes" to "TKIPandAESEncryption", "KeyPassphrase" to "secret123"),
+                mapOf("_InstID" to "DEV.WIFI.AP2", "ESSID" to "Old", "Enable" to "0", "BeaconType" to "Basic")))),
+            page("wlanWPS", mapOf("OBJ_WPS_ID" to listOf(mapOf("_InstID" to "W1", "Enable" to "1"))))
+        )
+        val scan = listOf(
+            AccessPoint("n1", "aa:00:00:00:00:01", 2437, -45), AccessPoint("n2", "aa:00:00:00:00:02", 2437, -50),
+            AccessPoint("n3", "aa:00:00:00:00:03", 2437, -55), AccessPoint("Home", "bb:00:00:00:00:01", 2437, -40)
+        )
+        val items = com.elgamal.wifimanager.router.RouterTuner.suggest(pages, "ZXHN H188A", "V1", "8.8.8.8", scan, "Home", false)
+        fun item(k: com.elgamal.wifimanager.router.TuneKey) = items.first { it.key == k }
+        val K = com.elgamal.wifimanager.router.TuneKey.CHANNEL_24
+        org.junit.Assert.assertEquals("6", item(K).current)
+        org.junit.Assert.assertTrue(item(K).suggested == "1" || item(K).suggested == "11")
+        org.junit.Assert.assertEquals("20MHz", item(com.elgamal.wifimanager.router.TuneKey.WIDTH_24).suggested)
+        org.junit.Assert.assertEquals("100", item(com.elgamal.wifimanager.router.TuneKey.TX_POWER_24).suggested)
+        org.junit.Assert.assertNull(item(com.elgamal.wifimanager.router.TuneKey.TX_POWER_5).suggested)
+        org.junit.Assert.assertEquals("11i", item(com.elgamal.wifimanager.router.TuneKey.SECURITY).suggested)
+        org.junit.Assert.assertEquals("AESEncryption", item(com.elgamal.wifimanager.router.TuneKey.ENCRYPTION).suggested)
+        org.junit.Assert.assertEquals("0", item(com.elgamal.wifimanager.router.TuneKey.WPS).suggested)
+        org.junit.Assert.assertEquals(com.elgamal.wifimanager.router.TuneStatus.UNSUPPORTED, item(com.elgamal.wifimanager.router.TuneKey.UPNP).status)
+        // the switched-off network is skipped, and no password ever shows up as a field
+        org.junit.Assert.assertEquals(1, items.count { it.key == com.elgamal.wifimanager.router.TuneKey.SECURITY })
+        org.junit.Assert.assertTrue(com.elgamal.wifimanager.router.RouterTuner.fields(pages).none { it.name.contains("Pass") })
+    }
+}

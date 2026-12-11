@@ -76,6 +76,9 @@ import com.elgamal.wifimanager.router.SecurityCheck
 import com.elgamal.wifimanager.router.WifiConfig
 import com.elgamal.wifimanager.ui.AppCard
 import com.elgamal.wifimanager.ui.ConfirmDialog
+import com.elgamal.wifimanager.router.TuneItem
+import com.elgamal.wifimanager.router.TuneKey
+import com.elgamal.wifimanager.router.TuneStatus
 import com.elgamal.wifimanager.ui.DangerButton
 import com.elgamal.wifimanager.ui.GradientHeader
 import com.elgamal.wifimanager.ui.InfoRow
@@ -192,6 +195,8 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                     SecondaryButton(t("خروج", "Sign out")) { scope.launch { adapter?.logout(); vm.routerLoggedOut() } }
                 }
             }
+
+            TuneCard(vm)
 
             SecurityCard(state.info?.model ?: active.label, state.info?.firmware, state.wifi, link.ssid)
 
@@ -647,4 +652,154 @@ private fun RestoreDialog(vm: MainViewModel, p: RouterProfile, go: (String) -> U
             }) { Text(t("رجّع", "Restore")) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(t("إلغاء", "Cancel")) } })
+}
+
+// ---------- best settings ----------
+
+@Composable
+private fun tuneTitle(i: TuneItem): String {
+    val base = when (i.key) {
+        TuneKey.CHANNEL_24 -> t("قناة ٢.٤ جيجا", "2.4 GHz channel")
+        TuneKey.CHANNEL_5 -> t("قناة ٥ جيجا", "5 GHz channel")
+        TuneKey.WIDTH_24 -> t("عرض القناة ٢.٤ جيجا", "2.4 GHz channel width")
+        TuneKey.WIDTH_5 -> t("عرض القناة ٥ جيجا", "5 GHz channel width")
+        TuneKey.SECURITY -> t("نوع الحماية", "Security type")
+        TuneKey.ENCRYPTION -> t("التشفير", "Encryption")
+        TuneKey.WPS -> t("زرار WPS", "WPS")
+        TuneKey.TX_POWER_24 -> t("قوة الإرسال ٢.٤ جيجا", "2.4 GHz transmit power")
+        TuneKey.TX_POWER_5 -> t("قوة الإرسال ٥ جيجا", "5 GHz transmit power")
+        TuneKey.BAND_STEERING -> t("توجيه الأجهزة للشبكة الأسرع (Band steering)", "Band steering")
+        TuneKey.UPNP -> t("UPnP", "UPnP")
+        TuneKey.REMOTE_ACCESS -> t("فتح صفحة الراوتر من الإنترنت", "Router page open from the internet")
+        TuneKey.FIRMWARE -> t("برنامج الراوتر", "Router firmware")
+        TuneKey.DNS -> t("DNS", "DNS")
+        TuneKey.ADMIN_PASSWORD -> t("باسورد صفحة الراوتر", "Router page password")
+    }
+    return if (i.label != null && (i.key == TuneKey.SECURITY || i.key == TuneKey.ENCRYPTION)) "$base (${i.label})" else base
+}
+
+@Composable
+private fun tuneValue(k: TuneKey, v: String?): String {
+    if (v == null) return "?"
+    return when (k) {
+        TuneKey.CHANNEL_24, TuneKey.CHANNEL_5 -> if (v == "0") t("تلقائي", "auto") else v
+        TuneKey.SECURITY -> when (v) {
+            "None" -> t("مفتوحة من غير باسورد", "open, no password"); "Basic" -> t("WEP (قديم وضعيف)", "WEP (old, weak)")
+            "WPA" -> "WPA"; "WPAand11i" -> "WPA/WPA2"; "11i" -> "WPA2"; else -> v.replace("11i", "WPA2")
+        }
+        TuneKey.ENCRYPTION -> v.replace("Encryption", "").replace("and", "+")
+        TuneKey.WPS, TuneKey.BAND_STEERING, TuneKey.UPNP, TuneKey.REMOTE_ACCESS -> when (v) { "1" -> t("شغّال", "on"); "0" -> t("مقفول", "off"); else -> v }
+        TuneKey.TX_POWER_24, TuneKey.TX_POWER_5 -> v.toIntOrNull()?.let { "$it٪" } ?: v
+        else -> v
+    }
+}
+
+@Composable
+private fun tuneReason(i: TuneItem): String = when (i.key) {
+    TuneKey.CHANNEL_24, TuneKey.CHANNEL_5 -> if (i.status == TuneStatus.CHANGE)
+        t("الشبكات اللي حواليك زحمة على القناة الحالية (${i.label ?: "?"}٪)، والمقترحة فاضية أكتر.", "Neighbours crowd the current channel (${i.label ?: "?"}%); the suggested one is clearer.")
+        else t("القناة كويسة بالنسبة للشبكات اللي حواليك.", "The channel is fine compared with networks nearby.")
+    TuneKey.WIDTH_24 -> if (i.status == TuneStatus.CHANGE) t("في عمارة فيها شبكات كتير، ٢٠ ميجا على ٢.٤ أثبت وأقل تقطيع.", "With many neighbours, 20 MHz on 2.4 GHz is steadier.")
+        else if (i.status == TuneStatus.INFO) t("الراوتر بيكتبها برقم مش مفهوم، فمش هغيّرها من هنا. الأحسن ٢٠ ميجا.", "The router stores this as a code I can't read safely; 20 MHz is best.") else t("مظبوطة.", "Fine.")
+    TuneKey.WIDTH_5 -> if (i.status == TuneStatus.CHANGE) t("٨٠ ميجا على ٥ جيجا بتدي سرعة أعلى بكتير للأجهزة القريبة.", "80 MHz on 5 GHz gives much higher speed nearby.")
+        else if (i.status == TuneStatus.INFO) t("الراوتر بيكتبها برقم مش مفهوم، فمش هغيّرها من هنا.", "Stored as a code I can't read safely.") else t("مظبوطة.", "Fine.")
+    TuneKey.SECURITY -> when (i.current) {
+        "None", "Basic" -> t("الشبكة دي محتاجة باسورد جديد بحماية WPA2، وده تعمله إنت من صفحة الراوتر. أنا مش بغيّر الباسوردات.", "This network needs a new WPA2 password, which you set on the router page. I never change passwords.")
+        else -> if (i.status == TuneStatus.CHANGE) t("WPA2 لوحده أأمن وأسرع من الخليط القديم، والباسورد هيفضل زي ما هو.", "WPA2 alone is safer and faster than the old mix; the password stays the same.") else t("الحماية كويسة.", "Security is fine.")
+    }
+    TuneKey.ENCRYPTION -> if (i.status == TuneStatus.CHANGE) t("TKIP قديم وبيبطّأ الواي فاي لحد ٥٤ ميجا. AES أسرع وأأمن.", "TKIP is old and caps speed at 54 Mbps; AES is faster and safer.") else t("التشفير AES، كويس.", "AES, good.")
+    TuneKey.WPS -> if (i.status == TuneStatus.CHANGE) t("WPS بيخلّي أي حد يدخل الشبكة من غير الباسورد لو وصل للراوتر، والأحسن يتقفل.", "WPS lets anyone near the router join without the password; best off.") else t("مقفول، كويس.", "Off, good.")
+    TuneKey.TX_POWER_24, TuneKey.TX_POWER_5 -> if (i.status == TuneStatus.CHANGE) t("قوة الإرسال مش على الآخر، ورفعها بيوصّل الإشارة لأوض أبعد.", "Transmit power isn't at maximum; raising it reaches farther rooms.") else t("على الآخر.", "At maximum.")
+    TuneKey.BAND_STEERING -> if (i.status == TuneStatus.CHANGE) t("الشبكتين بنفس الاسم، فتشغيله بيودّي الأجهزة القريبة على ٥ جيجا الأسرع لوحدها.", "Both bands share a name, so this moves nearby devices to faster 5 GHz.") else t("مش محتاج تغيير.", "No change needed.")
+    TuneKey.UPNP -> if (i.status == TuneStatus.CHANGE) t("قفله أأمن. سيبه شغّال لو بتلعب أونلاين على بلايستيشن أو إكس بوكس.", "Off is safer. Leave it on if you game online on a console.") else t("مقفول.", "Off.")
+    TuneKey.REMOTE_ACCESS -> if (i.status == TuneStatus.CHANGE) t("صفحة الراوتر مفتوحة من الإنترنت، وده خطر. قفلها مش بيأثر على النت ولا على خدمة WE.", "The router page is open from the internet, which is risky. Closing it doesn't affect your internet or WE's support.") else t("مقفولة، كويس.", "Closed, good.")
+    TuneKey.FIRMWARE -> if (i.status == TuneStatus.INFO) t("النسخة دي عليها ثغرة معروفة. اطلب من خدمة عملاء WE تحديث برنامج الراوتر.", "This version has a known flaw. Ask WE support to update the router firmware.") else t("التحديث بيجي من WE نفسها.", "Updates come from WE.")
+    TuneKey.DNS -> t("ده من WE. لو حابب تجرّب أسرع ممكن تحط 1.1.1.1 أو 8.8.8.8 من صفحة الراوتر.", "Set by WE. To try a faster one, set 1.1.1.1 or 8.8.8.8 on the router page.")
+    TuneKey.ADMIN_PASSWORD -> when (i.status) {
+        TuneStatus.INFO -> t("باسورد صفحة الراوتر ضعيف. غيّره بنفسك من صفحة الراوتر، أنا مش بغيّر الباسوردات.", "The router page password is weak. Change it yourself on the router page; I never change passwords.")
+        TuneStatus.OK -> t("قوي.", "Strong.")
+        else -> t("مش محفوظ عندي فمش عارف أحكم عليه.", "Not saved, so I can't judge it.")
+    }
+}
+
+@Composable
+private fun TuneCard(vm: MainViewModel) {
+    val st by vm.tune.collectAsState()
+    var picked by remember(st.items) { mutableStateOf(st.items.filter { it.status == TuneStatus.CHANGE && it.preselect }.map { it.id }.toSet()) }
+    var confirmApply by remember { mutableStateOf(false) }
+    var confirmRestore by remember { mutableStateOf(false) }
+    SectionTitle(t("ظبط أحسن إعدادات", "Best settings"))
+    AppCard {
+        if (!st.scanned) {
+            Text(t("هقرا إعدادات الراوتر وأقارنها بالأحسن وبالقنوات اللي حواليك، وأقولك «الحالي ← المقترح» لكل حاجة. مش هغيّر حاجة غير اللي تختاره، ومش هلمس أي باسورد.",
+                "I read the router's settings, compare them with best practice and nearby channels, and show current → suggested. Nothing changes unless you pick it, and no password is touched."))
+            Spacer(Modifier.height(8.dp))
+        }
+        if (st.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        st.error?.let { Text(routerErrorText(it), color = Danger) }
+        st.restored?.let { ok -> Text(if (ok) t("رجّعت الإعدادات زي ما كانت.", "Settings are back as they were.") else t("ما قدرتش أرجّع كل حاجة. افتح «صفحة الراوتر» وراجعها.", "I couldn't restore everything. Check on the router page."), color = if (ok) Good else Danger) }
+        if (st.results.isNotEmpty()) {
+            val ok = st.results.count { it.value }
+            Text(t("اتطبّق ${ok} من ${st.results.size}.", "Applied $ok of ${st.results.size}."), fontWeight = FontWeight.Bold, color = if (ok == st.results.size) Good else Warn)
+            if (ok < st.results.size) Text(t("اللي ما اتطبّقش، الراوتر رفضه أو البرنامج بتاعه مش بيقبله من هنا. تقدر تغيّره من «صفحة الراوتر».", "What didn't apply was refused by the router; you can change it on the router page."), style = MaterialTheme.typography.bodySmall)
+        }
+        val changes = st.items.filter { it.status == TuneStatus.CHANGE }
+        if (st.scanned && !st.busy) Text(
+            if (changes.isEmpty()) t("كل اللي أقدر أغيّره مظبوط.", "Everything I can change is already fine.") else t("فيه ${changes.size} حاجة ممكن تتحسن.", "${changes.size} settings could be better."),
+            fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        val order = listOf(TuneStatus.CHANGE, TuneStatus.INFO, TuneStatus.OK, TuneStatus.UNSUPPORTED)
+        st.items.sortedBy { order.indexOf(it.status) }.forEach { i ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
+                if (i.status == TuneStatus.CHANGE) Checkbox(i.id in picked, { c -> picked = if (c) picked + i.id else picked - i.id })
+                else Text(when (i.status) { TuneStatus.OK -> "✓"; TuneStatus.INFO -> "!"; else -> "–" },
+                    Modifier.width(48.dp).padding(top = 2.dp), color = when (i.status) { TuneStatus.OK -> Good; TuneStatus.INFO -> Warn; else -> MaterialTheme.colorScheme.onSurfaceVariant },
+                    fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Column(Modifier.weight(1f)) {
+                    Text(tuneTitle(i), fontWeight = FontWeight.Medium)
+                    when (i.status) {
+                        TuneStatus.CHANGE -> Text(t("الحالي: ", "Now: ") + tuneValue(i.key, i.current) + "  ←  " + t("المقترح: ", "Suggested: ") + tuneValue(i.key, i.suggested), color = Warn, fontWeight = FontWeight.Medium)
+                        TuneStatus.UNSUPPORTED -> {}
+                        else -> if (i.current != null && i.key != TuneKey.ADMIN_PASSWORD) Text(t("الحالي: ", "Now: ") + tuneValue(i.key, i.current))
+                    }
+                    Text(if (i.status == TuneStatus.UNSUPPORTED) t("مش ظاهر في برنامج الراوتر ده، فمش هقدر أشوفه أو أغيّره.", "Not shown by this router's firmware, so I can't read or change it.") else tuneReason(i),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    st.results[i.id]?.let { ok -> Text(if (ok) t("✓ اتطبّق", "✓ applied") else t("✗ ما اتطبّقش", "✗ not applied"), color = if (ok) Good else Danger, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (!st.scanned) PrimaryButton(t("افحص إعدادات الراوتر", "Check router settings"), Modifier.fillMaxWidth(), enabled = !st.busy) { vm.tuneScan() }
+        else {
+            val n = changes.count { it.id in picked }
+            if (changes.isNotEmpty()) PrimaryButton(t("طبّق المختار ($n)", "Apply selected ($n)"), Modifier.fillMaxWidth(), enabled = !st.busy && n > 0) { confirmApply = true }
+            Spacer(Modifier.height(6.dp))
+            SecondaryButton(t("افحص تاني", "Check again")) { vm.tuneScan() }
+        }
+        st.backupTime?.let { time ->
+            Spacer(Modifier.height(6.dp))
+            val whenText = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(time))
+            SecondaryButton(t("رجّع زي ما كان (قبل ${whenText})", "Restore as before ($whenText)")) { confirmRestore = true }
+        }
+    }
+    if (confirmApply) {
+        val chosen = st.items.filter { it.status == TuneStatus.CHANGE && it.id in picked }
+        AlertDialog(onDismissRequest = { confirmApply = false },
+            title = { Text(t("أطبّق التغييرات دي على الراوتر؟", "Apply these changes to the router?")) },
+            text = { Column {
+                chosen.forEach { i -> Text("• " + tuneTitle(i) + ": " + tuneValue(i.key, i.current) + " ← " + tuneValue(i.key, i.suggested)) }
+                Spacer(Modifier.height(6.dp))
+                Text(t("الواي فاي ممكن يفصل دقيقة عند كل الأجهزة وهو بيطبّق. هحفظ الإعدادات القديمة الأول عشان تقدر ترجّعها بزرار. مش هغيّر أي باسورد.",
+                    "Wi-Fi may drop for a minute on all devices. I save the old settings first so one button puts them back. No password changes."), style = MaterialTheme.typography.bodySmall)
+            } },
+            confirmButton = { Button(onClick = { confirmApply = false; vm.tuneApply(chosen.map { it.id }.toSet()) }) { Text(t("طبّق", "Apply")) } },
+            dismissButton = { TextButton(onClick = { confirmApply = false }) { Text(t("إلغاء", "Cancel")) } })
+    }
+    if (confirmRestore) {
+        AlertDialog(onDismissRequest = { confirmRestore = false },
+            title = { Text(t("أرجّع الإعدادات زي ما كانت؟", "Put the settings back?")) },
+            text = { Text(t("هرجّع كل حاجة غيّرتها من هنا للقيمة اللي كانت عليها قبل أول تغيير. الواي فاي ممكن يفصل دقيقة.", "Everything changed from here goes back to its value before the first change. Wi-Fi may drop for a minute.")) },
+            confirmButton = { Button(onClick = { confirmRestore = false; vm.tuneRestore() }) { Text(t("رجّع", "Restore")) } },
+            dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text(t("إلغاء", "Cancel")) } })
+    }
 }

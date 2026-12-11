@@ -1,5 +1,9 @@
 package com.elgamal.wifimanager.router
 
+import com.elgamal.wifimanager.core.AccessPoint
+import com.elgamal.wifimanager.core.Band
+import com.elgamal.wifimanager.core.ChannelAnalyzer
+
 /**
  * Router security check. Firmware issues come from a list bundled with the app (no live feed),
  * so the app says when the list was last updated.
@@ -43,4 +47,223 @@ object SecurityCheck {
 
     /** Model matches but firmware is unknown: the user should check. */
     fun possibleForModel(model: String?): List<KnownIssue> = issues.filter { model != null && it.modelPattern.containsMatchIn(model) }
+}
+
+/** One router value the optimizer read: where it lives, so it can be written back the same way. */
+data class TuneField(val view: String, val tag: String, val obj: String, val instId: String?, val name: String, val value: String) {
+    fun sameSpot(o: TuneField) = view == o.view && tag == o.tag && obj == o.obj && instId == o.instId && name == o.name
+}
+
+enum class TuneKey { CHANNEL_24, CHANNEL_5, WIDTH_24, WIDTH_5, SECURITY, ENCRYPTION, WPS, TX_POWER_24, TX_POWER_5, BAND_STEERING, UPNP, REMOTE_ACCESS, FIRMWARE, DNS, ADMIN_PASSWORD }
+
+/** OK = already fine, CHANGE = the app can change it, INFO = only advice, UNSUPPORTED = this firmware doesn't show it */
+enum class TuneStatus { OK, CHANGE, INFO, UNSUPPORTED }
+
+data class TuneItem(
+    val key: TuneKey,
+    val current: String?,
+    val suggested: String? = null,
+    val field: TuneField? = null,
+    val status: TuneStatus,
+    /** network name for per-SSID items, congestion % for channels */
+    val label: String? = null,
+    /** ticked by default (UPnP isn't, because games may need it) */
+    val preselect: Boolean = true
+) {
+    val id get() = key.name + (label?.let { ":$it" } ?: "") + (field?.instId?.let { "@$it" } ?: "")
+}
+
+/** A router page as read: view + tag + its objects (object id -> instances). */
+data class TunePage(val view: String, val tag: String, val objects: Map<String, List<Map<String, String>>>)
+
+/** Compares router settings with good practice and the channels in use nearby. Never touches passwords. */
+object RouterTuner {
+    private val DFS = 52..144
+    private val passwordLike = Regex("(?i)pass|psk|key|secret|pwd")
+
+    fun fields(pages: List<TunePage>): List<TuneField> = pages.flatMap { p ->
+        p.objects.flatMap { (obj, list) -> list.flatMap { inst ->
+            inst.filterKeys { !passwordLike.containsMatchIn(it) }.map { (k, v) -> TuneField(p.view, p.tag, obj, inst["_InstID"], k, v) }
+        } }
+    }
+
+    /** Which band an instance is about, from the fields routers use for it. */
+    fun bandOf(inst: Map<String, String>): Band? {
+        for (k in listOf("Band", "WLANViewName", "OperatingFrequencyBand", "Frequency", "FrequencyBand", "RadioType")) {
+            val v = inst[k]?.replace(" ", "")?.uppercase() ?: continue
+            if (v.contains("2.4") || v.contains("2G") || v == "2") return Band.GHZ_2_4
+            if (v.contains("5G") || v == "5" || v.contains("11A")) return Band.GHZ_5
+        }
+        return null
+    }
+
+    private fun field(p: TunePage, obj: String, inst: Map<String, String>, name: String) = TuneField(p.view, p.tag, obj, inst["_InstID"], name, inst[name] ?: "")
+
+    private fun findKey(inst: Map<String, String>, re: Regex) = inst.keys.firstOrNull { re.matches(it) }
+
+    fun suggest(
+        pages: List<TunePage>,
+        model: String?, firmware: String?, wanDns: String?,
+        scan: List<AccessPoint>, mySsid: String?,
+        adminPasswordWeak: Boolean?
+    ): List<TuneItem> {
+        val out = ArrayList<TuneItem>()
+        // --- per-band radio settings ---
+        val radios = ArrayList<Triple<TunePage, String, Map<String, String>>>()
+        pages.forEach { p -> p.objects.forEach { (obj, list) -> list.forEach { inst -> if (bandOf(inst) != null && "Channel" in inst) radios.add(Triple(p, obj, inst)) } } }
+        for (band in listOf(Band.GHZ_2_4, Band.GHZ_5)) {
+            val r = radios.firstOrNull { bandOf(it.third) == band }
+            val is5 = band == Band.GHZ_5
+            if (r == null) {
+                out.add(TuneItem(if (is5) TuneKey.CHANNEL_5 else TuneKey.CHANNEL_24, null, status = TuneStatus.UNSUPPORTED))
+                continue
+            }
+            val (p, obj, inst) = r
+            out.add(channelItem(band, field(p, obj, inst, "Channel"), scan, mySsid))
+            val wk = findKey(inst, Regex("(?i)bandwidth|channelwidth|ht_?bw|bw"))
+            out.add(if (wk == null) TuneItem(if (is5) TuneKey.WIDTH_5 else TuneKey.WIDTH_24, null, status = TuneStatus.UNSUPPORTED)
+                else widthItem(band, field(p, obj, inst, wk), scan, mySsid))
+            val tk = findKey(inst, Regex("(?i)txpower|transmitpower(level)?|tx_power"))
+            out.add(if (tk == null) TuneItem(if (is5) TuneKey.TX_POWER_5 else TuneKey.TX_POWER_24, null, status = TuneStatus.UNSUPPORTED)
+                else powerItem(band, field(p, obj, inst, tk)))
+        }
+
+        // --- security of each network that is switched on ---
+        var sawSsid = false
+        val ssidNames = ArrayList<String>()
+        pages.forEach { p -> p.objects.forEach { (obj, list) -> list.forEach { inst ->
+            val ssid = inst["ESSID"] ?: inst["SSID"] ?: return@forEach
+            if (inst["Enable"] == "0") return@forEach
+            sawSsid = true
+            ssidNames.add(ssid)
+            inst["BeaconType"]?.let { b -> out.add(securityItem(field(p, obj, inst, "BeaconType"), ssid)) }
+            findKey(inst, Regex("(?i)(wpa|ieee11i|wpa2)?encryptionmodes?|encrypt(ion)?(type|mode)"))?.let { k ->
+                out.add(encryptionItem(field(p, obj, inst, k), ssid))
+            }
+        } } }
+        if (!sawSsid) out.add(TuneItem(TuneKey.SECURITY, null, status = TuneStatus.UNSUPPORTED))
+
+        // --- WPS ---
+        val wps = pages.firstNotNullOfOrNull { p -> p.objects.entries.firstNotNullOfOrNull { (obj, list) ->
+            list.firstNotNullOfOrNull { inst ->
+                val k = findKey(inst, Regex("(?i)wps_?enable")) ?: (if (obj.contains("WPS", true)) findKey(inst, Regex("(?i)enable")) else null)
+                k?.let { field(p, obj, inst, it) }
+            } } }
+        out.add(when {
+            wps == null -> TuneItem(TuneKey.WPS, null, status = TuneStatus.UNSUPPORTED)
+            wps.value == "1" -> TuneItem(TuneKey.WPS, "1", "0", wps, TuneStatus.CHANGE)
+            else -> TuneItem(TuneKey.WPS, wps.value, field = wps, status = TuneStatus.OK)
+        })
+
+        // --- band steering: only worth it when both bands share one name ---
+        val bs = fields(pages).firstOrNull { Regex("(?i).*(bandsteer|bndstrg|smartconnect).*").matches(it.name) && (it.value == "0" || it.value == "1") }
+        val sameName = ssidNames.groupingBy { it }.eachCount().any { it.value >= 2 }
+        out.add(when {
+            bs == null -> TuneItem(TuneKey.BAND_STEERING, null, status = TuneStatus.UNSUPPORTED)
+            bs.value == "0" && sameName -> TuneItem(TuneKey.BAND_STEERING, "0", "1", bs, TuneStatus.CHANGE)
+            else -> TuneItem(TuneKey.BAND_STEERING, bs.value, field = bs, status = TuneStatus.OK)
+        })
+
+        // --- UPnP ---
+        val up = pages.firstNotNullOfOrNull { p -> p.objects.entries.firstNotNullOfOrNull { (obj, list) ->
+            list.firstNotNullOfOrNull { inst ->
+                val k = findKey(inst, Regex("(?i)upnp_?enable")) ?: (if (obj.contains("UPNP", true)) findKey(inst, Regex("(?i)enable")) else null)
+                k?.let { field(p, obj, inst, it) }
+            } } }
+        out.add(when {
+            up == null -> TuneItem(TuneKey.UPNP, null, status = TuneStatus.UNSUPPORTED)
+            up.value == "1" -> TuneItem(TuneKey.UPNP, "1", "0", up, TuneStatus.CHANGE, preselect = false)
+            else -> TuneItem(TuneKey.UPNP, up.value, field = up, status = TuneStatus.OK)
+        })
+
+        // --- router page reachable from the internet (never the provider's own management, TR-069/CWMP) ---
+        val remote = fields(pages).filter {
+            Regex("(?i).*(wan.*(http|https|telnet|ssh|web)|remote.*(access|manage|mgmt|web)|(http|telnet|ssh|web).*wan).*(enable)?.*").matches(it.name) &&
+                !Regex("(?i).*(cwmp|acs|tr069|tr-069|port).*").matches(it.name) && (it.value == "0" || it.value == "1")
+        }
+        val on = remote.filter { it.value == "1" }
+        out.add(when {
+            remote.isEmpty() -> TuneItem(TuneKey.REMOTE_ACCESS, null, status = TuneStatus.UNSUPPORTED)
+            on.isEmpty() -> TuneItem(TuneKey.REMOTE_ACCESS, "0", status = TuneStatus.OK)
+            else -> on.first().let { TuneItem(TuneKey.REMOTE_ACCESS, "1", "0", it, TuneStatus.CHANGE, label = it.name) }
+        })
+        on.drop(1).forEach { out.add(TuneItem(TuneKey.REMOTE_ACCESS, "1", "0", it, TuneStatus.CHANGE, label = it.name)) }
+
+        // --- advice only ---
+        val knownIssue = SecurityCheck.matchFirmware(model, firmware).isNotEmpty()
+        out.add(TuneItem(TuneKey.FIRMWARE, firmware, status = if (knownIssue) TuneStatus.INFO else if (firmware == null) TuneStatus.UNSUPPORTED else TuneStatus.OK))
+        out.add(TuneItem(TuneKey.DNS, wanDns, status = if (wanDns == null) TuneStatus.UNSUPPORTED else TuneStatus.INFO))
+        out.add(TuneItem(TuneKey.ADMIN_PASSWORD, null, status = when (adminPasswordWeak) { true -> TuneStatus.INFO; false -> TuneStatus.OK; null -> TuneStatus.UNSUPPORTED }))
+        return out
+    }
+
+    /** Channel the phone sees our own network on, for when the router says "auto" (0). */
+    private fun liveChannel(scan: List<AccessPoint>, mySsid: String?, band: Band) =
+        scan.filter { it.ssid == mySsid && it.band == band }.maxByOrNull { it.rssi }?.channel
+
+    fun channelItem(band: Band, f: TuneField, scan: List<AccessPoint>, mySsid: String?): TuneItem {
+        val key = if (band == Band.GHZ_5) TuneKey.CHANNEL_5 else TuneKey.CHANNEL_24
+        val cur = f.value.toIntOrNull() ?: return TuneItem(key, f.value, field = f, status = TuneStatus.INFO)
+        val effective = if (cur == 0) liveChannel(scan, mySsid, band) else cur
+        if (scan.none { it.band == band && it.ssid != mySsid }) return TuneItem(key, f.value, field = f, status = TuneStatus.OK)
+        val rep = ChannelAnalyzer.analyze(scan, mySsid, band, effective)
+        // on 5 GHz stay off radar (DFS) channels: some phones and TVs don't see them and the router may jump away
+        val best = (if (band == Band.GHZ_5) rep.scores.filter { it.channel !in DFS } else rep.scores).minByOrNull { it.score } ?: return TuneItem(key, f.value, field = f, status = TuneStatus.OK)
+        val curScore = effective?.let { e -> rep.scores.firstOrNull { it.channel == e }?.score }
+        val gain = curScore?.let { ChannelAnalyzer.congestionPercent(it) - ChannelAnalyzer.congestionPercent(best.score) } ?: 0
+        val label = curScore?.let { ChannelAnalyzer.congestionPercent(it).toString() }
+        return if (effective != null && best.channel != effective && gain >= 20)
+            TuneItem(key, f.value, best.channel.toString(), f, TuneStatus.CHANGE, label = label)
+        else TuneItem(key, f.value, field = f, status = TuneStatus.OK, label = label)
+    }
+
+    fun widthItem(band: Band, f: TuneField, scan: List<AccessPoint>, mySsid: String?): TuneItem {
+        val key = if (band == Band.GHZ_5) TuneKey.WIDTH_5 else TuneKey.WIDTH_24
+        val v = f.value
+        // only values written in MHz can be rewritten safely; number codes differ between firmwares
+        val mhz = Regex("(\\d+)\\s*M").find(v)?.groupValues?.get(1)?.toIntOrNull()
+        val auto = v.contains("auto", true) || v.contains("/")
+        if (mhz == null && !auto) return TuneItem(key, v, field = f, status = if (v.isBlank()) TuneStatus.UNSUPPORTED else TuneStatus.INFO)
+        val unit = if (Regex("\\d+MHz").containsMatchIn(v)) "MHz" else if (v.contains("M ")) " MHz" else "MHz"
+        return if (band == Band.GHZ_2_4) {
+            // 40 MHz on 2.4 GHz overlaps almost every neighbour; 20 MHz is steadier in a building
+            val crowded = scan.count { it.band == Band.GHZ_2_4 && it.ssid != mySsid } >= 3
+            if (crowded && (auto || (mhz ?: 0) > 20)) TuneItem(key, v, "20$unit", f, TuneStatus.CHANGE) else TuneItem(key, v, field = f, status = TuneStatus.OK)
+        } else {
+            if (!auto && (mhz ?: 0) in 1..40) TuneItem(key, v, "80$unit", f, TuneStatus.CHANGE) else TuneItem(key, v, field = f, status = TuneStatus.OK)
+        }
+    }
+
+    fun powerItem(band: Band, f: TuneField): TuneItem {
+        val key = if (band == Band.GHZ_5) TuneKey.TX_POWER_5 else TuneKey.TX_POWER_24
+        val v = f.value
+        val n = v.trim().removeSuffix("%").toIntOrNull()
+        return when {
+            n != null && n in 1..99 -> TuneItem(key, v, "100", f, TuneStatus.CHANGE)
+            n != null -> TuneItem(key, v, field = f, status = TuneStatus.OK)
+            v.equals("low", true) || v.equals("medium", true) -> TuneItem(key, v, if (v[0].isUpperCase()) "High" else "high", f, TuneStatus.CHANGE)
+            else -> TuneItem(key, v, field = f, status = if (v.equals("high", true)) TuneStatus.OK else TuneStatus.INFO)
+        }
+    }
+
+    fun securityItem(f: TuneField, ssid: String): TuneItem = when (f.value) {
+        // open or WEP: needs a new password, which only the user sets
+        "None", "Basic" -> TuneItem(TuneKey.SECURITY, f.value, field = f, status = TuneStatus.INFO, label = ssid)
+        "WPA", "WPAand11i" -> TuneItem(TuneKey.SECURITY, f.value, "11i", f, TuneStatus.CHANGE, label = ssid)
+        else -> TuneItem(TuneKey.SECURITY, f.value, field = f, status = TuneStatus.OK, label = ssid)
+    }
+
+    fun encryptionItem(f: TuneField, ssid: String): TuneItem {
+        val v = f.value
+        if (!v.contains("TKIP", true)) return TuneItem(TuneKey.ENCRYPTION, v, field = f, status = TuneStatus.OK, label = ssid)
+        val aes = when {
+            v.contains("Encryption") -> "AESEncryption"
+            v.contains("+") || v.contains("TKIPAES", true) -> "AES"
+            else -> v.replace(Regex("(?i)tkip(and|\\+|/)?"), "").ifBlank { "AES" }
+        }
+        return TuneItem(TuneKey.ENCRYPTION, v, aes, f, TuneStatus.CHANGE, label = ssid)
+    }
+
+    /** After writing: true when the router now holds the new value. */
+    fun confirmed(after: List<TunePage>, f: TuneField, value: String) = fields(after).any { it.sameSpot(f) && it.value == value }
 }

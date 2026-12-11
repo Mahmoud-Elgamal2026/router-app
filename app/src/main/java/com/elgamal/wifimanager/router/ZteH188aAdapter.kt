@@ -15,6 +15,18 @@ import com.elgamal.wifimanager.core.ZteLogin
  * Writes (SSID, password, guest, block) default to the "page assistant", which fills the router's own
  * page inside the app so the user sees exactly what changes. The native write below is experimental.
  */
+private val TUNE_PAGES = listOf(
+    "wlanBasic" to "wlan_wlansssidconf_lua.lua",
+    "wlanAdvanced" to "wlan_wlanbasicadconf_lua.lua",
+    "wlanWPS" to "wlan_wps_lua.lua",
+    "wlanWPS" to "wlan_wpsconf_lua.lua",
+    "wlanBandSteering" to "wlan_bandsteering_lua.lua",
+    "upnp" to "app_upnp_lua.lua",
+    "upnpConf" to "upnp_upnpconf_lua.lua",
+    "remoteMgr" to "devmgr_remotemgr_lua.lua",
+    "serviceCtrl" to "firewall_svcctrl_lua.lua"
+)
+
 class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) : RouterAdapter {
     override val kind = RouterKind.ZTE_H188A
     override val log = AttemptLog()
@@ -332,6 +344,33 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             throw RouterException(FailReason.HTTP_ERROR, err)
         }
         Regex("<_sessionTOKEN>([^<]+)</_sessionTOKEN>").find(r.body)?.groupValues?.get(1)?.let { sessionToken = it }
+    }
+
+    override suspend fun tunePages(): List<TunePage> {
+        requireLogin()
+        val out = ArrayList<TunePage>()
+        for ((view, tag) in TUNE_PAGES) {
+            try {
+                val objs = Xml.parseZteObjects(menuData(view, tag))
+                if (objs.isNotEmpty()) out.add(TunePage(view, tag, objs))
+            } catch (e: RouterException) {
+                if (e.reason == FailReason.SESSION_EXPIRED) throw e
+                // this firmware has no such page; the optimizer marks those settings as not available
+            }
+        }
+        return out
+    }
+
+    override suspend fun writeFields(changes: List<Pair<TuneField, String>>) {
+        requireLogin()
+        // one form per object instance, holding only the values being changed
+        changes.groupBy { Triple(it.first.view, it.first.tag, it.first.instId) }.forEach { (k, list) ->
+            val f = linkedMapOf("IF_ACTION" to "Apply")
+            k.third?.let { f["_InstID"] = it }
+            list.forEach { (field, value) -> f[field.name] = value }
+            f["_sessionTOKEN"] = sessionToken ?: ""
+            apply(k.first, k.second, f)
+        }
     }
 
     override suspend fun wan(): WanInfo {

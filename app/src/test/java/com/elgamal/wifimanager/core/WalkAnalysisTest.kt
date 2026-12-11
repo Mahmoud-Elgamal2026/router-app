@@ -128,3 +128,26 @@ class FloorPlannerTest {
         org.junit.Assert.assertTrue(FloorPlanner.plan(emptyList()).rooms.isEmpty())
     }
 }
+
+class SourceIpAndCompareTest {
+    @org.junit.Test fun matchesApByMac() {
+        val key = WalkAnalysis.sourceKey("A2:11:22:33:44:5F")!!
+        val c = listOf("192.168.1.20" to "aa:bb:cc:dd:ee:ff", "192.168.1.7" to "a0:11:22:33:44:58")
+        org.junit.Assert.assertEquals("192.168.1.7", SourceIp.match(key, c))
+        // last octet carried over into the next one
+        org.junit.Assert.assertEquals("192.168.1.9", SourceIp.match(WalkAnalysis.sourceKey("00:11:22:33:45:01")!!, listOf("192.168.1.9" to "00:11:22:33:44:ff")))
+        org.junit.Assert.assertNull(SourceIp.match(key, listOf("192.168.1.20" to "aa:bb:cc:dd:ee:ff")))
+    }
+
+    private fun line(rssi: Int, extra: Map<String, Int> = emptyMap()) = (0 until 30).map { i -> WalkSample(0.0, i * 0.5, i * 500L, rssi, "r", extra) }
+
+    @org.junit.Test fun betterWorseSame() {
+        org.junit.Assert.assertEquals(CompareVerdict.BETTER, ScanComparer.compare(line(-80), line(-60), listOf("r")).verdict)
+        org.junit.Assert.assertEquals(CompareVerdict.WORSE, ScanComparer.compare(line(-60), line(-80), listOf("r")).verdict)
+        org.junit.Assert.assertEquals(CompareVerdict.SAME, ScanComparer.compare(line(-62), line(-61), listOf("r")).verdict)
+        val c = ScanComparer.compare(line(-80, mapOf("a" to -70)), line(-60, mapOf("a" to -55)), listOf("r", "a"))
+        org.junit.Assert.assertEquals(SourceChange("a", -70, -55), c.sources[1])
+        org.junit.Assert.assertEquals(Strength.WEAK, c.rooms.first().old)
+        org.junit.Assert.assertEquals(Strength.STRONG, c.rooms.first().room.strength)
+    }
+}

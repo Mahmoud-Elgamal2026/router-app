@@ -36,6 +36,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+data class TuneState(
+    val busy: Boolean = false,
+    val items: List<com.elgamal.wifimanager.router.TuneItem> = emptyList(),
+    /** item id -> true when the router now holds the new value */
+    val results: Map<String, Boolean> = emptyMap(),
+    val error: RouterException? = null,
+    val restored: Boolean? = null,
+    val backupTime: Long? = null,
+    val scanned: Boolean = false
+)
+
 data class RouterState(
     val busy: Boolean = false,
     val loggedIn: Boolean = false,
@@ -226,5 +237,92 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         s.copy(loggedIn = true, info = info, wifi = wifi, devices = devs, wan = wan)
     }
 
-    fun routerLoggedOut() { _router.value = RouterState() }
+    fun routerLoggedOut() { _router.value = RouterState(); _tune.value = TuneState(backupTime = tuneBackup().first) }
+
+    // ---------- best settings ----------
+    private val _tune = MutableStateFlow(TuneState())
+    val tune: StateFlow<TuneState> = _tune.asStateFlow()
+    private val tunePrefs get() = getApplication<Application>().getSharedPreferences("tune_backup", android.content.Context.MODE_PRIVATE)
+
+    /** Old values saved before the first change, so «رجّع زي ما كان» can put them back. Never holds a password. */
+    private fun tuneBackup(): Pair<Long?, List<com.elgamal.wifimanager.router.TuneField>> {
+        val time = tunePrefs.getLong("time", 0L).takeIf { it > 0 }
+        val arr = try { org.json.JSONArray(tunePrefs.getString("fields", "[]")) } catch (e: Exception) { org.json.JSONArray() }
+        val list = (0 until arr.length()).map { i -> arr.getJSONObject(i).let { o ->
+            com.elgamal.wifimanager.router.TuneField(o.getString("view"), o.getString("tag"), o.getString("obj"), o.optString("inst").ifEmpty { null }, o.getString("name"), o.getString("value"))
+        } }
+        return time to list
+    }
+
+    private fun saveTuneBackup(fields: List<com.elgamal.wifimanager.router.TuneField>) {
+        val arr = org.json.JSONArray()
+        fields.forEach { f -> arr.put(org.json.JSONObject().put("view", f.view).put("tag", f.tag).put("obj", f.obj).put("inst", f.instId ?: "").put("name", f.name).put("value", f.value)) }
+        tunePrefs.edit().putLong("time", if (fields.isEmpty()) 0L else System.currentTimeMillis()).putString("fields", arr.toString()).apply()
+    }
+
+    private suspend fun tuneRun(block: suspend () -> TuneState) {
+        _tune.value = _tune.value.copy(busy = true, error = null, restored = null)
+        _tune.value = try { block().copy(busy = false, backupTime = tuneBackup().first) } catch (e: RouterException) {
+            _tune.value.copy(busy = false, error = e)
+        } catch (e: Exception) {
+            _tune.value.copy(busy = false, error = RouterException(com.elgamal.wifimanager.router.FailReason.HTTP_ERROR, e.message))
+        }
+    }
+
+    private suspend fun tuneItems(a: com.elgamal.wifimanager.router.RouterAdapter): List<com.elgamal.wifimanager.router.TuneItem> {
+        val pages = a.tunePages()
+        if (_aps.value.isEmpty()) _aps.value = wifiScanner.scan()
+        val info = _router.value.info ?: try { a.info() } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e; null }
+        val wan = _router.value.wan ?: try { a.wan() } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e; null }
+        val adminWeak = wa.routers.active()?.let { wa.routers.savedPassword(it) }?.let { pw ->
+            pw.equals("admin", true) || pw.equals("user", true) || com.elgamal.wifimanager.net.PasswordCheck.check(pw).strength.let {
+                it == com.elgamal.wifimanager.net.PasswordCheck.Strength.VERY_WEAK || it == com.elgamal.wifimanager.net.PasswordCheck.Strength.WEAK }
+        }
+        return com.elgamal.wifimanager.router.RouterTuner.suggest(pages, info?.model, info?.firmware, wan?.dns, _aps.value, _link.value.ssid, adminWeak)
+    }
+
+    fun tuneScan() = viewModelScope.launch {
+        tuneRun {
+            val a = wa.routers.ensureLoggedIn() ?: throw RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            _aps.value = wifiScanner.scan()
+            TuneState(items = tuneItems(a), scanned = true)
+        }
+    }
+
+    fun tuneApply(ids: Set<String>) = viewModelScope.launch {
+        tuneRun {
+            val a = wa.routers.ensureLoggedIn() ?: throw RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            val chosen = _tune.value.items.filter { it.id in ids && it.status == com.elgamal.wifimanager.router.TuneStatus.CHANGE && it.field != null && it.suggested != null }
+            if (chosen.isEmpty()) return@tuneRun _tune.value
+            // keep the very first old value of each setting, so restoring goes back to before any change
+            val old = tuneBackup().second
+            saveTuneBackup(old + chosen.mapNotNull { it.field }.filter { f -> old.none { it.sameSpot(f) } })
+            val results = HashMap<String, Boolean>()
+            for (it in chosen) {
+                try { a.writeFields(listOf(it.field!! to it.suggested!!)) } catch (e: RouterException) {
+                    if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e
+                    results[it.id] = false
+                }
+            }
+            delay(1500)
+            val after = a.tunePages()
+            chosen.forEach { c -> if (results[c.id] != false) results[c.id] = com.elgamal.wifimanager.router.RouterTuner.confirmed(after, c.field!!, c.suggested!!) }
+            TuneState(items = tuneItems(a), results = results, scanned = true)
+        }
+    }
+
+    fun tuneRestore() = viewModelScope.launch {
+        tuneRun {
+            val a = wa.routers.ensureLoggedIn() ?: throw RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            val (_, fields) = tuneBackup()
+            fields.forEach { f -> try { a.writeFields(listOf(f to f.value)) } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e } }
+            delay(1500)
+            val after = a.tunePages()
+            val ok = fields.all { com.elgamal.wifimanager.router.RouterTuner.confirmed(after, it, it.value) }
+            if (ok) saveTuneBackup(emptyList())
+            TuneState(items = tuneItems(a), restored = ok, scanned = true)
+        }
+    }
+
+    init { _tune.value = TuneState(backupTime = tuneBackup().first) }
 }
