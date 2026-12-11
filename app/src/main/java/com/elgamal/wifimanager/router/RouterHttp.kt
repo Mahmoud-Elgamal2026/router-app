@@ -39,6 +39,16 @@ class RouterHttp(baseUrl: String, private val log: AttemptLog) {
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
+        .apply {
+            // A router that only answers on https with its own certificate: accept that one certificate, and only once
+            // the user chose to trust it (CertPins). Every other certificate and address gets the normal checks.
+            val h = runCatching { base.toHttpUrl().host }.getOrNull()
+            if (h != null && CertPins.isLanHost(h)) runCatching {
+                val tm = CertPins.trustManagerFor(h)
+                sslSocketFactory(CertPins.sslContextFor(tm).socketFactory, tm)
+                hostnameVerifier(CertPins.hostnameVerifierFor(h))
+            }
+        }
         .authenticator { _, response ->
             val u = digestUser ?: return@authenticator null
             val p = digestPass ?: return@authenticator null
@@ -107,7 +117,7 @@ class RouterHttp(baseUrl: String, private val log: AttemptLog) {
         } catch (e: SocketTimeoutException) {
             throw RouterException(FailReason.UNREACHABLE, "timeout")
         } catch (e: javax.net.ssl.SSLException) {
-            // Never bypass certificate checks; tell the user the router wants https with a certificate we can't trust.
+            // Never bypass certificate checks silently; only a certificate the user chose to trust for their router is accepted.
             throw RouterException(FailReason.TLS_ERROR, e.message)
         } catch (e: IOException) {
             throw RouterException(FailReason.HTTP_ERROR, e.message)

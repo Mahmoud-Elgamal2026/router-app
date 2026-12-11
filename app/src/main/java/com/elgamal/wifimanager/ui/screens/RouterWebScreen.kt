@@ -333,6 +333,15 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                         detail = "${error?.errorCode ?: ""} ${error?.description ?: ""}".trim()
                                     }
                                 }
+                                override fun onReceivedSslError(view: WebView?, handler: android.webkit.SslErrorHandler?, error: android.net.http.SslError?) {
+                                    // Only a certificate the user chose to trust for their own router (on the sign-in screen) is accepted.
+                                    val h = runCatching { android.net.Uri.parse(error?.url).host }.getOrNull()
+                                    if (com.elgamal.wifimanager.router.CertPins.isTrusted(h, com.elgamal.wifimanager.router.CertPins.fingerprint(error?.certificate))) { handler?.proceed(); return }
+                                    handler?.cancel()
+                                    loading = false
+                                    problem = Problem.ERROR
+                                    detail = "https certificate"
+                                }
                                 override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
                                     if (request?.isForMainFrame == true) {
                                         loading = false

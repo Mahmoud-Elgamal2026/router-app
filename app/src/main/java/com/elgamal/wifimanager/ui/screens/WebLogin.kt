@@ -29,6 +29,8 @@ object WebLogin {
         data class NoPage(val detail: String) : Outcome()
         data class NoForm(val shape: String) : Outcome()
         data class Rejected(val pageMessage: String) : Outcome()
+        /** The router answered on https with its own certificate, which the phone doesn't trust by itself. */
+        data class Cert(val host: String, val fingerprint: String) : Outcome()
     }
 
     fun webViewVersion(ctx: Context): String =
@@ -66,19 +68,62 @@ object WebLogin {
                 wv.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
                 wv.layout(0, 0, w, h)
             }
+            // What happened while loading (no addresses' contents, no values): shown in the error details.
+            val events = ArrayList<String>()
+            fun ev(e: String) { if (events.size < 12) events.add(e) }
+            val routerHost = runCatching { android.net.Uri.parse(url).host }.getOrNull()
+            var cert: Outcome.Cert? = null
+            var authTries = 0
             wv.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, u: String?) { loaded.complete(null) }
+                override fun onPageStarted(view: WebView?, u: String?, favicon: android.graphics.Bitmap?) { ev("start:" + short(u)) }
+                override fun onPageFinished(view: WebView?, u: String?) {
+                    ev("done:" + short(u))
+                    // A fresh WebView can report its empty starting page as "finished" before the router page arrives:
+                    // only the router page itself counts.
+                    if (u != null && !u.startsWith("about:")) loaded.complete(null)
+                }
                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                    if (request?.isForMainFrame != false) loaded.complete("${error?.errorCode ?: ""} ${error?.description ?: ""}".trim())
+                    if (request?.isForMainFrame != false) {
+                        ev("err:${error?.errorCode ?: ""}")
+                        loaded.complete("${error?.errorCode ?: ""} ${error?.description ?: ""}".trim())
+                    }
+                }
+                override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, resp: android.webkit.WebResourceResponse?) {
+                    if (request?.isForMainFrame == true) ev("http:${resp?.statusCode ?: ""}")
+                }
+                override fun onReceivedSslError(view: WebView?, handler: android.webkit.SslErrorHandler?, error: android.net.http.SslError?) {
+                    val h = runCatching { android.net.Uri.parse(error?.url).host }.getOrNull()
+                    val fp = com.elgamal.wifimanager.router.CertPins.fingerprint(error?.certificate)
+                    ev("ssl:${error?.primaryError ?: ""}")
+                    if (h != null && h == routerHost && com.elgamal.wifimanager.router.CertPins.isTrusted(h, fp)) { handler?.proceed(); return }
+                    handler?.cancel()
+                    if (h == null || h != routerHost) return
+                    if (fp != null && com.elgamal.wifimanager.router.CertPins.isLanHost(h)) cert = Outcome.Cert(h, fp)
+                    loaded.complete("ssl")
+                }
+                override fun onReceivedHttpAuthRequest(view: WebView?, handler: android.webkit.HttpAuthHandler?, host: String?, realm: String?) {
+                    ev("auth")
+                    // A router that asks for its username and password the old way (a browser pop-up): answer once.
+                    if (authTries++ == 0 && host != null && host == routerHost) handler?.proceed(user, pass) else handler?.cancel()
                 }
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                     loaded.complete("renderer stopped"); return true
                 }
             }
             wv.loadUrl(url)
-            val err = withTimeoutOrNull(15_000) { loaded.await() }
-                ?: if (!loaded.isCompleted) return@withContext Outcome.NoPage(t15) else null
-            if (err != null) return@withContext Outcome.NoPage(err)
+            val err = withTimeoutOrNull(25_000) { loaded.await() }
+                ?: if (!loaded.isCompleted) return@withContext Outcome.NoPage(t25 + " " + events.joinToString(" ")) else null
+            if (err == "ssl") {
+                cert?.let { return@withContext it }
+                return@withContext Outcome.NoPage("https certificate problem " + events.joinToString(" "))
+            }
+            if (err != null) return@withContext Outcome.NoPage(err + " " + events.joinToString(" "))
+            // Still on the empty starting page: ask for the router page once more.
+            if ((wv.url ?: "").let { it.isEmpty() || it.startsWith("about:") }) {
+                ev("reload")
+                wv.loadUrl(url)
+                delay(8000)
+            }
 
             // The login form is built by script: wait for it, then fill it and press the router's own login button.
             var res: String? = null
@@ -95,7 +140,7 @@ object WebLogin {
             }
             if (res != "clicked" && res != "submitted") {
                 if (alreadyIn()) return@withContext Outcome.Ok
-                return@withContext Outcome.NoForm(runCatching { wv.js(PAGE_SHAPE) }.getOrNull().orEmpty().take(400))
+                return@withContext Outcome.NoForm(runCatching { wv.js(PAGE_SHAPE) }.getOrNull().orEmpty().take(400) + " ev=" + events.joinToString(" "))
             }
             for (wait in listOf(2500L, 3000L, 4000L, 5000L)) {
                 delay(wait)
@@ -109,5 +154,8 @@ object WebLogin {
         }
     }
 
-    private const val t15 = "no answer in 15 s"
+    private const val t25 = "no answer in 25 s"
+
+    /** Scheme and path only (no query), for the error details. */
+    private fun short(u: String?): String = runCatching { android.net.Uri.parse(u).let { (it.scheme ?: "") + ":" + (it.path ?: "") } }.getOrDefault("?").take(30)
 }

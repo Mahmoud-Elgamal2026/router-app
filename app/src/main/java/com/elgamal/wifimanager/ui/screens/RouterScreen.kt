@@ -412,6 +412,36 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                 "The sticker password didn't work, so it was probably changed. Type the password you set, or use the router page. If you've forgotten it, the only way is a factory reset with the Reset button on the back, which erases the internet settings."),
                 color = Danger, style = MaterialTheme.typography.bodySmall)
         }
+        fun signInNow() {
+            if (p.adapterId == RouterKind.ZTE_H188A.name || p.adapterId == RouterKind.ZTE_GENERIC.name || p.adapterId == RouterKind.GENERIC.name) {
+                // ZTE firmware changes how its login page scrambles the password, so let the router's own page sign in.
+                if (user.trim() != p.username) {
+                    vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, user.trim(), saved, saved != null, link, p.id)
+                    vm.wa.routers.reset()
+                }
+                val u = user.trim(); val pw = pass; val rem = rememberMe
+                webBusy = true; webError = null
+                scope.launch {
+                    val prof = vm.wa.routers.active() ?: p
+                    val r = WebLogin.signIn(ctx, com.elgamal.wifimanager.router.RouterHttp.normalize(prof.host), u, pw) {
+                        vm.wa.routers.useBrowserSession(vm.wa.routers.active() ?: prof)
+                    }
+                    webBusy = false
+                    if (r is WebLogin.Outcome.Ok) {
+                        val cur = vm.wa.routers.active() ?: prof
+                        runCatching { vm.wa.routers.saveProfile(cur.label, RouterKind.valueOf(cur.adapterId), cur.host, u, if (rem) pw else null, rem, link, cur.id) }
+                        vm.refreshRouter()
+                    } else webError = r
+                }
+                return
+            }
+            vm.routerRun { s ->
+                val prof = if (user.trim() != p.username) vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, user.trim(), saved, saved != null, link, p.id).also { vm.wa.routers.reset() } else p
+                vm.wa.routers.login(prof, pass)
+                vm.wa.routers.saveProfile(prof.label, RouterKind.valueOf(prof.adapterId), prof.host, prof.username, if (rememberMe) pass else null, rememberMe, link, prof.id)
+                s
+            }.invokeOnCompletion { vm.refreshRouter() }
+        }
         val err = state.error?.reason
         if (!state.busy && pass.isNotEmpty() && err in setOf(FailReason.WRONG_PASSWORD, FailReason.LOGIN_NOT_CONFIRMED, FailReason.UNKNOWN_FIRMWARE, FailReason.HTTP_ERROR)) {
             val alt = ZteLogin.alternateUsername(user)
@@ -433,7 +463,7 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
         }
         if (webBusy) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(t("بسجّل دخول بنفس طريقة صفحة الراوتر في المتصفح... (لحد ٣٠ ثانية)", "Signing in the same way the router page does in the browser... (up to 30 s)"), fontWeight = FontWeight.Medium)
+            Text(t("بسجّل دخول بنفس طريقة صفحة الراوتر في المتصفح... (لحد دقيقة)", "Signing in the same way the router page does in the browser... (up to a minute)"), fontWeight = FontWeight.Medium)
         }
         webError?.let { e ->
             Text(
@@ -443,13 +473,26 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                         t(" اتأكد إن اسم المستخدم والباسورد هما نفس اللي بتدخل بيهم في كروم.", " Check the username and password are the ones you use in Chrome.")
                     is WebLogin.Outcome.NoForm -> t("صفحة الراوتر فتحت بس ما لقيتش فيها خانة الباسورد. اضغط «انسخ التفاصيل» وابعتهالي.", "The router page opened but no password box was found. Tap \"Copy details\" and send them.")
                     is WebLogin.Outcome.NoPage -> t("صفحة الراوتر ما فتحتش جوه التطبيق (${e.detail}). اتأكد إنك على واي فاي البيت.", "The router page didn't open inside the app (${e.detail}). Make sure you're on the home Wi-Fi.")
+                    is WebLogin.Outcome.Cert -> t("الراوتر بيفتح بـ https وشهادة عاملها لنفسه، والموبايل مش بيثق فيها لوحده. لو ده راوتر البيت بتاعك (${e.host}) اضغط «أثق في الراوتر ده» وهحاول تاني.",
+                        "The router answers on https with its own certificate, which the phone doesn't trust by itself. If this is your home router (${e.host}), tap \"Trust this router\" and I'll try again.")
                     WebLogin.Outcome.Ok -> ""
                 },
                 color = Danger, style = MaterialTheme.typography.bodySmall
             )
-            val details = "WebView: " + WebLogin.webViewVersion(ctx) + ((e as? WebLogin.Outcome.NoForm)?.shape?.let { "\n$it" } ?: "")
+            val details = "WebView: " + WebLogin.webViewVersion(ctx) + when (e) {
+                is WebLogin.Outcome.NoForm -> "\n" + e.shape
+                is WebLogin.Outcome.NoPage -> "\n" + e.detail
+                is WebLogin.Outcome.Cert -> "\ncert " + e.fingerprint.take(16)
+                else -> ""
+            }
             Text(details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (e is WebLogin.Outcome.NoForm) SecondaryButton(t("انسخ التفاصيل", "Copy details")) {
+            if (e is WebLogin.Outcome.Cert) PrimaryButton(t("أثق في الراوتر ده", "Trust this router")) {
+                com.elgamal.wifimanager.router.CertPins.trust(e.host, e.fingerprint)
+                vm.wa.routers.reset()
+                webError = null
+                signInNow()
+            }
+            if (e is WebLogin.Outcome.NoForm || e is WebLogin.Outcome.NoPage) SecondaryButton(t("انسخ التفاصيل", "Copy details")) {
                 val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("router page", details))
             }
@@ -459,34 +502,7 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton(t("دخول", "Sign in"), enabled = pass.isNotEmpty() && user.isNotBlank() && !state.busy && !webBusy) {
-                if (p.adapterId == RouterKind.ZTE_H188A.name || p.adapterId == RouterKind.ZTE_GENERIC.name || p.adapterId == RouterKind.GENERIC.name) {
-                    // ZTE firmware changes how its login page scrambles the password, so let the router's own page sign in.
-                    if (user.trim() != p.username) {
-                        vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, user.trim(), saved, saved != null, link, p.id)
-                        vm.wa.routers.reset()
-                    }
-                    val u = user.trim(); val pw = pass; val rem = rememberMe
-                    webBusy = true; webError = null
-                    scope.launch {
-                        val prof = vm.wa.routers.active() ?: p
-                        val r = WebLogin.signIn(ctx, com.elgamal.wifimanager.router.RouterHttp.normalize(prof.host), u, pw) {
-                            vm.wa.routers.useBrowserSession(vm.wa.routers.active() ?: prof)
-                        }
-                        webBusy = false
-                        if (r is WebLogin.Outcome.Ok) {
-                            val cur = vm.wa.routers.active() ?: prof
-                            runCatching { vm.wa.routers.saveProfile(cur.label, RouterKind.valueOf(cur.adapterId), cur.host, u, if (rem) pw else null, rem, link, cur.id) }
-                            vm.refreshRouter()
-                        } else webError = r
-                    }
-                    return@PrimaryButton
-                }
-                vm.routerRun { s ->
-                    val prof = if (user.trim() != p.username) vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, user.trim(), saved, saved != null, link, p.id).also { vm.wa.routers.reset() } else p
-                    vm.wa.routers.login(prof, pass)
-                    vm.wa.routers.saveProfile(prof.label, RouterKind.valueOf(prof.adapterId), prof.host, prof.username, if (rememberMe) pass else null, rememberMe, link, prof.id)
-                    s
-                }.invokeOnCompletion { vm.refreshRouter() }
+                signInNow()
             }
             SecondaryButton(t("ادخل من صفحة الراوتر", "Use router page")) { go("routerweb/login") }
         }
