@@ -80,7 +80,7 @@ object PendingLogin {
  * Fills the router's own login form and presses its login button, so the router's own script does the sign-in
  * (whatever hashing or encryption this firmware uses). Returns: clicked, submitted, nofield or nobutton.
  */
-internal fun loginScript(user: String, pass: String): String {
+internal fun loginScript(user: String, pass: String, click: Boolean = true): String {
     val u = org.json.JSONObject.quote(user)
     val pw = org.json.JSONObject.quote(pass)
     return """
@@ -95,13 +95,14 @@ internal fun loginScript(user: String, pass: String): String {
  var us=pick(dd,['Frm_Username','Username','username','txtUser','user'],'input[type=text],input[type=email],input:not([type])');
  function setv(e,v){try{e.focus();}catch(x){}try{var ds=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');ds.set.call(e,v);}catch(x){e.value=v;}
   ['keydown','keypress','input','keyup','change','blur'].forEach(function(n){try{e.dispatchEvent(n.indexOf('key')==0?new KeyboardEvent(n,{bubbles:true}):new Event(n,{bubbles:true}));}catch(x){}});}
+ if(!CLICK){if(pw.value)return 'filled';if(us&&us!==pw&&!us.value)setv(us,u);setv(pw,p);return 'filled';}
  if(us&&us!==pw) setv(us,u); setv(pw,p);
  var b=pick(dd,['LoginId','loginBtn','login','btnLogin'],'input[type=submit],input[type=button],button,a',function(x){var t=((x.value||'')+' '+(x.innerText||x.textContent||'')).toLowerCase();return /log ?in|sign ?in|دخول|تسجيل/.test(t);});
  if(b){b.click();return 'clicked';}
  if(pw.form){pw.form.submit();return 'submitted';}
  return 'nobutton';
 })($u,$pw)
-""".trimIndent()
+""".trimIndent().replace("!CLICK", if (click) "false" else "true")
 }
 
 /** What the page has, for the error report: address, title, frames and input fields (types, ids and names only, never values). */
@@ -161,6 +162,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
     var consoleErr by remember { mutableStateOf("") }
     val auto = task == "autologin"
     var autoTried by remember { mutableStateOf(false) }
+    var filledOnce by remember { mutableStateOf(false) }
     var autoState by remember { mutableStateOf(if (auto) "working" else "") }
     var pageMsg by remember { mutableStateOf("") }
     var showPage by remember { mutableStateOf(!auto) }
@@ -321,6 +323,16 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                     runCatching { CookieManager.getInstance().flush() }
                                     runCatching { view?.evaluateJavascript(FORCE_LIGHT, null) }
                                     if (view != null) startAutoLogin(view)
+                                    // Normal router page: put the saved username and password in the boxes, so only Login is left.
+                                    if (!auto && view != null && !filledOnce) {
+                                        val pf = profile; val pw = pf?.let { runCatching { vm.wa.routers.savedPassword(it) }.getOrNull() }
+                                        if (pf != null && !pw.isNullOrEmpty()) scope.launch {
+                                            for (i in 0 until 10) {
+                                                if (view.js(loginScript(pf.username, pw, click = false))?.contains("filled") == true) { filledOnce = true; break }
+                                                delay(800)
+                                            }
+                                        }
+                                    }
                                     // A page that "finished" but has nothing in it is the black/blank case: say so.
                                     if (!auto) view?.evaluateJavascript(BLANK_CHECK) { r ->
                                         if (r?.trim('"') == "blank" && problem == null) problem = Problem.BLANK
