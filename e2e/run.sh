@@ -7,6 +7,7 @@ sudo python3 e2e/mock_router.py 80 > "$OUT/mock_stdout.txt" 2>&1 &
 sleep 2
 curl -s -o /dev/null -w "mock router HTTP %{http_code}\n" http://127.0.0.1/
 adb wait-for-device
+adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0

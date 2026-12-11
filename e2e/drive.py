@@ -134,8 +134,17 @@ def crash_gate(where):
         with open(f"{OUT}/crash.txt", "a") as f: f.write(f"--- {where}\n{text}\n")
         adb("logcat", "-b", "crash", "-c"); launch()
         return False
-    if anr():
-        check(f"no ANR ({where})", False); adb("logcat", "-c"); launch(); return False
+    if anr() or find(["isn't responding", "لا يستجيب"], dump()):
+        check(f"no ANR ({where})", False)
+        am = adb("logcat", "-d", "-s", "ActivityManager:E")
+        log("  ANR reason: " + " / ".join(l for l in am.splitlines() if "ANR" in l or "Reason" in l)[:600])
+        f = sh("ls -t /data/anr/ 2>/dev/null").split()
+        if f:
+            tr = sh(f"cat /data/anr/{f[0]}", timeout=60)
+            i = tr.find('"main"')
+            log("  ANR main thread:\n" + (tr[i:i + 3500] if i >= 0 else tr[:1500]))
+        tap_words(["Close app", "إغلاق التطبيق"], 1.5)
+        adb("logcat", "-c"); launch(); return False
     return True
 
 TABS = [("wifi", ["الواي فاي", "Wi-Fi"]), ("devices", ["الأجهزة", "Devices"]), ("speed", ["السرعة", "Speed"]),
@@ -163,6 +172,7 @@ def crawl(where, max_taps=40):
         nodes = dump()
         base_sig = visible_signature(nodes)
         targets = [n for n in nodes if n.clickable and n.enabled and n.pkg == PKG and n.y < 2150 and n.b[3] - n.b[1] > 20]
+        if page == 0: log(f"  {where}: {len(targets)} buttons on screen: " + ", ".join(t.label[:20] for t in targets)[:400])
         for t in targets:
             key = (t.label or t.cls) + f"@{page}"
             if key in seen or any(s in t.label for s in SKIP) or t.y > 2050: continue
@@ -333,6 +343,39 @@ if ok_late:
             txt = all_text(dump())
             check("guest network opens with a timer", ok and ("بتتقفل لوحدها" in txt or "Turns off by itself" in txt or "شغالة" in txt or "On" in txt), txt[:200])
             ensure_app()
+    scroll_top()
+    # same again with "change settings directly from the app" on
+    tab("settings"); time.sleep(1.5)
+    sw = None
+    for _ in range(6):
+        sw = find(["تغيير الإعدادات مباشرة", "Change settings directly"])
+        if sw: break
+        scroll_down()
+    if sw:
+        row = [n for n in dump() if n.clickable and ("تغيير الإعدادات مباشرة" in n.label or "Change settings directly" in n.label)]
+        tap(row[0] if row else sw, 1.5); shot("settings-direct-on")
+    scroll_top(); tab("router"); time.sleep(1.5)
+    if sign_in("Test-Pass-123", True, "login-direct-writes"):
+        for _ in range(6):
+            if find(["افتح شبكة ضيوف", "Open guest network"]): break
+            scroll_down()
+        if tap_words(["افتح شبكة ضيوف", "Open guest network"], 2):
+            b = [x for x in dump() if x.clickable and x.label.strip() in ("افتح", "Open")]
+            if b: tap(b[0], 5)
+            crash_gate("guest start direct")
+            txt = ""
+            for _ in range(3): txt += all_text(dump()); scroll_down()
+            shot("guest-direct")
+            wr = [l for l in mock('/__log').splitlines() if "write wlan_wlansssidconf" in l]
+            check("guest network written to the router directly", bool(wr), " / ".join(wr[-2:]))
+            check("guest card shows the timer", "بتتقفل لوحدها" in txt or "Turns off by itself" in txt, txt[:300])
+        # best settings: scan and apply with the switch on
+        scroll_top()
+        for _ in range(6):
+            if tap_words(["ظبط أحسن إعدادات", "Best settings"], 8): break
+            scroll_down()
+        shot("best-settings-direct"); crash_gate("best settings direct")
+        log("  best settings screen: " + all_text(dump())[:500])
     scroll_top()
     crawl("router-signed-in", 30)
     crash_gate("router crawl")
