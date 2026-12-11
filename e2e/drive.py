@@ -203,6 +203,7 @@ def crawl(where, max_taps=40):
                 hide_keyboard()
                 # close dialogs/new screens; re-open our screen if we went too far
                 back(1.2)
+                if not focus_pkg()[0]: ensure_app()
                 if visible_signature(dump())[:10] != base_sig[:10]:
                     pass
             if taps >= max_taps: return taps
@@ -344,7 +345,9 @@ if ok_late:
         g = find(["شبكة الضيوف", "Guest network"])
         if g: break
         scroll_down()
+    if not g: log("  guest card: not found")
     if g:
+        if not find(["افتح شبكة ضيوف", "Open guest network"]): log("  guest open button: not on screen: " + all_text(dump())[:300])
         if tap_words(["افتح شبكة ضيوف", "Open guest network"], 2):
             shot("guest-dialog"); crash_gate("guest dialog"); hide_keyboard()
             ok = False
@@ -367,6 +370,13 @@ if ok_late:
     if sw:
         row = [n for n in dump() if n.clickable and ("تغيير الإعدادات مباشرة" in n.label or "Change settings directly" in n.label)]
         tap(row[0] if row else sw, 1.5); shot("settings-direct-on")
+        x = adb("exec-out", "sh", "-c", "uiautomator dump /sdcard/s.xml >/dev/null 2>&1; cat /sdcard/s.xml")
+        import re as _re
+        m = _re.search(r'text="تغيير الإعدادات مباشرة[^"]*"[^>]*', x) or _re.search(r'checked="true"', x)
+        on = 'checked="true"' in x
+        log(f"  direct-writes switch: row clickable={bool(row)}; a switch is on={on}")
+    else:
+        log("  direct-writes switch: not found")
     scroll_top(); tab("router"); time.sleep(1.5)
     if sign_in("Test-Pass-123", True, "login-direct-writes"):
         for _ in range(6):
