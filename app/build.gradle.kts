@@ -15,6 +15,8 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "1.1.0"
+        // phones only: x86 libraries are for emulators and would add ~35 MB (ML Kit)
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
