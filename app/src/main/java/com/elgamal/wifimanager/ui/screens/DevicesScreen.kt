@@ -1,0 +1,329 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.elgamal.wifimanager.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Camera
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.DevicesOther
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.elgamal.wifimanager.core.DeviceType
+import com.elgamal.wifimanager.core.Mac
+import com.elgamal.wifimanager.data.PauseRule
+import com.elgamal.wifimanager.data.PriorityDevice
+import com.elgamal.wifimanager.net.Device
+import com.elgamal.wifimanager.net.DeviceScanner
+import com.elgamal.wifimanager.router.Capability
+import com.elgamal.wifimanager.ui.AppCard
+import com.elgamal.wifimanager.ui.ConfirmDialog
+import com.elgamal.wifimanager.ui.DangerButton
+import com.elgamal.wifimanager.ui.GradientHeader
+import com.elgamal.wifimanager.ui.InfoRow
+import com.elgamal.wifimanager.ui.MainViewModel
+import com.elgamal.wifimanager.ui.Pill
+import com.elgamal.wifimanager.ui.PrimaryButton
+import com.elgamal.wifimanager.ui.SecondaryButton
+import com.elgamal.wifimanager.ui.SectionTitle
+import com.elgamal.wifimanager.ui.SubScreen
+import com.elgamal.wifimanager.ui.formatBytes
+import com.elgamal.wifimanager.ui.t
+import com.elgamal.wifimanager.ui.theme.Danger
+import com.elgamal.wifimanager.ui.theme.Good
+import com.elgamal.wifimanager.ui.theme.Warn
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+fun typeIcon(t: DeviceType): ImageVector = when (t) {
+    DeviceType.ROUTER -> Icons.Filled.Router
+    DeviceType.PHONE -> Icons.Filled.Smartphone
+    DeviceType.COMPUTER -> Icons.Filled.Computer
+    DeviceType.TV -> Icons.Filled.Tv
+    DeviceType.PRINTER -> Icons.Filled.Print
+    DeviceType.SPEAKER -> Icons.Filled.Speaker
+    DeviceType.CAMERA -> Icons.Filled.Camera
+    DeviceType.CONSOLE -> Icons.Filled.SportsEsports
+    DeviceType.IOT -> Icons.Filled.SmartToy
+    DeviceType.UNKNOWN -> Icons.Filled.DevicesOther
+}
+
+@Composable
+fun typeName(t: DeviceType) = when (t) {
+    DeviceType.ROUTER -> t("راوتر / أكسس بوينت", "Router / AP")
+    DeviceType.PHONE -> t("موبايل / تابلت", "Phone / tablet")
+    DeviceType.COMPUTER -> t("كمبيوتر / لابتوب", "Computer")
+    DeviceType.TV -> t("تليفزيون / رسيفر", "TV / streamer")
+    DeviceType.PRINTER -> t("طابعة", "Printer")
+    DeviceType.SPEAKER -> t("سماعة", "Speaker")
+    DeviceType.CAMERA -> t("كاميرا", "Camera")
+    DeviceType.CONSOLE -> t("جهاز ألعاب", "Game console")
+    DeviceType.IOT -> t("جهاز ذكي", "Smart device")
+    DeviceType.UNKNOWN -> t("غير معروف", "Unknown")
+}
+
+@Composable
+fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
+    val scan by vm.scan.collectAsState()
+    val link by vm.link.collectAsState()
+    LaunchedEffect(Unit) { if (scan == null) vm.scanDevices() }
+    val list = scan?.found ?: emptyList()
+    SubScreen(t("الأجهزة", "Devices"), null, actions = { IconButton(onClick = { vm.scanDevices() }) { Icon(Icons.Filled.Refresh, t("تحديث", "Refresh")) } }) {
+        GradientHeader {
+            Text("${list.size}", color = androidx.compose.ui.graphics.Color.White, fontSize = 44.sp, fontWeight = FontWeight.Bold)
+            Text(t("جهاز متصل بـ ${link.ssid ?: "الشبكة"}", "devices on ${link.ssid ?: "the network"}"), color = androidx.compose.ui.graphics.Color.White)
+            val newCount = list.count { it.isNew }
+            if (newCount > 0) { Spacer(Modifier.height(6.dp)); Pill(t("$newCount جديد", "$newCount new"), androidx.compose.ui.graphics.Color.White) }
+        }
+        val s = scan
+        if (s != null && !s.finished) {
+            LinearProgressIndicator(progress = { if (s.total > 0) s.done / s.total.toFloat() else 0f }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+            Text(t("بدوّر على الأجهزة وأسماءها...", "Finding devices and their names..."), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+        }
+        if (vm.wa.routers.current()?.loggedIn != true) AppCard(onClick = { go("router") }) {
+            Text(t("للأسماء الكاملة وعناوين الـ MAC والحظر: سجّل دخول للراوتر من تبويب «الراوتر». من غيره أندرويد بيخفي جزء من المعلومات.",
+                "For full names, MAC addresses and blocking, sign in to the router in the Router tab. Without it Android hides some details."), style = MaterialTheme.typography.bodySmall)
+        }
+        list.forEach { d -> DeviceRow(d) { go("device/${d.key}") } }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun DeviceRow(d: Device, onClick: () -> Unit) {
+    AppCard(onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                Icon(typeIcon(d.type), null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(when {
+                    d.isSelf -> t("الموبايل ده", "This phone")
+                    else -> d.bestName ?: d.vendor ?: typeName(d.type)
+                }, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(listOfNotNull(d.ip, d.vendor?.takeIf { d.bestName != null }).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            when {
+                d.isGateway -> Pill(t("الراوتر", "Router"), MaterialTheme.colorScheme.primary)
+                d.blocked -> Pill(t("محظور", "Blocked"), Danger)
+                d.isNew -> Pill(t("جديد", "New"), Warn)
+            }
+        }
+    }
+}
+
+@Composable
+fun DeviceDetailScreen(vm: MainViewModel, key: String, back: () -> Unit, go: (String) -> Unit) {
+    val scan by vm.scan.collectAsState()
+    val router by vm.router.collectAsState()
+    val known by vm.store.devices.collectAsState()
+    val rules by vm.store.pauseRules.collectAsState()
+    val prio by vm.store.priority.collectAsState()
+    val d = scan?.found?.firstOrNull { it.key == key }
+    val k = known.firstOrNull { it.key == key }
+    val mac = Mac.normalize(d?.mac ?: k?.mac)
+    val rd = router.devices.firstOrNull { it.mac.equals(mac, true) }
+    val adapter = vm.wa.routers.current()
+    val caps = if (adapter?.loggedIn == true) adapter.capabilities else emptySet()
+    val scope = rememberCoroutineScope()
+    var rename by remember { mutableStateOf(false) }
+    var pingText by remember { mutableStateOf<String?>(null) }
+    var confirmBlock by remember { mutableStateOf<Boolean?>(null) }
+    var addRule by remember { mutableStateOf(false) }
+    val name = d?.bestName ?: k?.customName ?: k?.lastName ?: d?.vendor ?: d?.ip ?: key
+
+    SubScreen(name, back) {
+        AppCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(typeIcon(d?.type ?: DeviceType.UNKNOWN), null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(name, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text(typeName(d?.type ?: DeviceType.UNKNOWN), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { rename = true }) { Text(t("تسمية", "Rename")) }
+            }
+        }
+        AppCard {
+            InfoRow("IP", d?.ip ?: k?.ip)
+            InfoRow("MAC", mac ?: t("مخفي (سجّل دخول للراوتر)", "Hidden (sign in to the router)"))
+            if (Mac.isRandomized(mac)) Text(t("ده عنوان MAC عشوائي من «الخصوصية» في الموبايل، فالشركة المصنعة مش معروفة.", "This is a private (random) MAC, so the maker is unknown."), style = MaterialTheme.typography.bodySmall)
+            InfoRow(t("الشركة المصنعة", "Maker"), d?.vendor ?: k?.vendor)
+            InfoRow(t("اسم الجهاز على الشبكة", "Network name"), d?.mdnsName ?: d?.netbiosName ?: d?.hostname)
+            InfoRow(t("الاسم في الراوتر", "Name in router"), rd?.name ?: d?.routerName)
+            InfoRow(t("الموديل", "Model"), d?.model)
+            InfoRow(t("نوع الاتصال", "Connection"), rd?.conn?.name ?: d?.connection)
+            if (d?.services?.isNotEmpty() == true) InfoRow(t("خدمات", "Services"), d?.services.orEmpty().take(5).joinToString(", "))
+            if (d?.openPorts?.isNotEmpty() == true) InfoRow(t("منافذ مفتوحة", "Open ports"), d?.openPorts.orEmpty().sorted().joinToString(", "))
+            k?.firstSeen?.takeIf { it > 0 }?.let { InfoRow(t("أول مرة ظهر", "First seen"), java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))) }
+        }
+        SectionTitle(t("أدوات", "Tools"))
+        AppCard {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (d?.ip ?: k?.ip)?.let { ip ->
+                    SecondaryButton("Ping") { scope.launch { val p = vm.pingDevice(ip); pingText = if (p.received == 0) "✗" else "${p.avgMs?.toInt()} ms · ${p.lossPercent}% loss" } }
+                }
+                if (mac != null) SecondaryButton(t("تشغيل عن بعد (WoL)", "Wake (WoL)")) { scope.launch { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DeviceScanner.wakeOnLan(mac) } } }
+            }
+            pingText?.let { Text(it) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(k?.trusted == true, { vm.setTrusted(key, it) }); Spacer(Modifier.width(8.dp)); Text(t("جهاز معروف (ما تنبهنيش عليه)", "Known device (no alerts)"))
+            }
+        }
+
+        SectionTitle(t("التحكم (محتاج الراوتر)", "Control (needs the router)"))
+        AppCard {
+            // Block
+            if (mac == null) Text(t("لازم عنوان الـ MAC: سجّل دخول للراوتر الأول.", "The MAC address is needed: sign in to the router first."))
+            else {
+                if (Capability.BLOCK in caps) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DangerButton(t("احظر الجهاز", "Block device")) { confirmBlock = true }
+                        SecondaryButton(t("إلغاء الحظر", "Unblock")) { confirmBlock = false }
+                    }
+                } else {
+                    SecondaryButton(t("احظره من صفحة الراوتر", "Block on router page")) { go("routerweb/block:$mac") }
+                    Text(t("التطبيق هيفتح صفحة الحظر في الراوتر ويملا عنوان الجهاز، وأنت تضغط تطبيق.", "The app opens the router's block page and fills in the address; you press Apply."), style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(10.dp))
+                // Pause schedule
+                Text(t("إيقاف بجدول", "Pause on a schedule"), fontWeight = FontWeight.SemiBold)
+                rules.filter { it.mac.equals(mac, true) }.forEach { r ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${hm(r.startMinute)} → ${hm(r.endMinute)} · ${daysLabel(r.days)}", Modifier.weight(1f))
+                        Switch(r.enabled, { on -> vm.store.updatePauseRules { l -> l.map { if (it.id == r.id) it.copy(enabled = on, appliedPaused = null) else it } }; com.elgamal.wifimanager.work.Scheduler.apply(vm.wa, vm.store.settings.value) })
+                        TextButton(onClick = { vm.store.updatePauseRules { l -> l.filterNot { it.id == r.id } } }) { Text(t("حذف", "Delete")) }
+                    }
+                }
+                SecondaryButton(t("أضف جدول إيقاف", "Add pause schedule")) { addRule = true }
+                if (Capability.PAUSE !in caps) Text(
+                    t("الراوتر بتاعك مش بيسمح للتطبيق يوقف جهاز لوحده، فهيجيلك تنبيه في المعاد وتضغط عليه تقفله من صفحة الراوتر. لو شغلت «تغيير مباشر في الراوتر» من الإعدادات، التطبيق هيجرب يعملها لوحده.",
+                        "Your router doesn't let the app pause a device by itself, so you'll get a reminder at the time to do it on the router page. With \"Direct router changes\" on in Settings, the app tries it by itself."),
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                // Priority
+                Text(t("أولوية السرعة", "Speed priority"), fontWeight = FontWeight.SemiBold)
+                if (Capability.QOS in caps) {
+                    val isPrio = prio?.mac.equals(mac, true)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(isPrio, { on ->
+                            vm.routerRun { s -> adapter!!.setPriority(mac, on); vm.store.setPriority(if (on) PriorityDevice(mac, name) else null); s }
+                        })
+                        Spacer(Modifier.width(8.dp)); Text(t("خلي الجهاز ده ياخد أولوية", "Give this device priority"))
+                    }
+                } else Text(t("راوتر ZTE H188A مش بيدعم أولوية السرعة لجهاز معين حسب المعلومات المتاحة. بديل عملي: وصّل الجهاز ده على 5 GHz وخلي باقي الأجهزة على 2.4 GHz.",
+                    "The ZTE H188A doesn't offer per-device priority as far as public information shows. A practical alternative: put this device on 5 GHz and the rest on 2.4 GHz."), style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                // Usage
+                Text(t("الاستهلاك", "Data used"), fontWeight = FontWeight.SemiBold)
+                if (rd?.rxBytes != null || rd?.txBytes != null) {
+                    InfoRow(t("نزّل", "Downloaded"), rd?.rxBytes?.let { formatBytes(it) })
+                    InfoRow(t("رفع", "Uploaded"), rd?.txBytes?.let { formatBytes(it) })
+                } else Text(t("الراوتر مش بيدّي استهلاك كل جهاز لوحده (أو لسه ما سجلتش دخول).", "The router doesn't report per-device usage (or you haven't signed in yet)."), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        router.error?.let { AppCard { Text(routerErrorText(it), color = Danger) } }
+        Spacer(Modifier.height(20.dp))
+    }
+
+    if (rename) {
+        var v by remember { mutableStateOf(k?.customName ?: d?.bestName ?: "") }
+        AlertDialog(onDismissRequest = { rename = false }, title = { Text(t("اسم الجهاز", "Device name")) },
+            text = { OutlinedTextField(v, { v = it }, singleLine = true, label = { Text(t("مثلاً: تابلت يوسف", "e.g. Kids' tablet")) }) },
+            confirmButton = { Button(onClick = { vm.rename(key, v); rename = false }) { Text(t("حفظ", "Save")) } },
+            dismissButton = { TextButton(onClick = { rename = false }) { Text(t("إلغاء", "Cancel")) } })
+    }
+    confirmBlock?.let { block ->
+        ConfirmDialog(
+            if (block) t("حظر $name", "Block $name") else t("إلغاء حظر $name", "Unblock $name"),
+            if (block) t("الجهاز ده هيتمنع من الإنترنت لحد ما تلغي الحظر.", "This device loses internet until you unblock it.") else t("الجهاز هيرجع له الإنترنت.", "The device gets internet back."),
+            if (block) t("احظر", "Block") else t("إلغاء الحظر", "Unblock"), danger = block,
+            onConfirm = { vm.routerRun { s -> adapter!!.setBlocked(mac!!, name, block); s.copy(message = "OK") } },
+            onDismiss = { confirmBlock = null })
+    }
+    if (addRule && mac != null) PauseRuleDialog(name, onDismiss = { addRule = false }) { start, end, days ->
+        vm.store.updatePauseRules { it + PauseRule(UUID.randomUUID().toString(), mac, name, days, start, end) }
+        com.elgamal.wifimanager.work.Scheduler.apply(vm.wa, vm.store.settings.value)
+        addRule = false
+    }
+}
+
+fun hm(m: Int) = "%02d:%02d".format(m / 60, m % 60)
+
+@Composable
+fun daysLabel(days: Set<Int>): String {
+    if (days.size == 7) return t("كل يوم", "Every day")
+    val ar = listOf("إ", "ث", "ر", "خ", "ج", "س", "ح")
+    val en = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    val names = if (com.elgamal.wifimanager.ui.LocalAr.current) ar else en
+    return days.sorted().joinToString(" ") { names[it - 1] }
+}
+
+@Composable
+fun PauseRuleDialog(name: String, onDismiss: () -> Unit, onSave: (Int, Int, Set<Int>) -> Unit) {
+    var start by remember { mutableStateOf("22:00") }
+    var end by remember { mutableStateOf("07:00") }
+    var days by remember { mutableStateOf(setOf(1, 2, 3, 4, 5, 6, 7)) }
+    fun parse(s: String): Int? = Regex("^(\\d{1,2}):(\\d{2})$").find(s.trim())?.let { m ->
+        val h = m.groupValues[1].toInt(); val mi = m.groupValues[2].toInt(); if (h in 0..23 && mi in 0..59) h * 60 + mi else null
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(t("إيقاف $name", "Pause $name")) },
+        text = {
+            Column {
+                OutlinedTextField(start, { start = it }, label = { Text(t("من (ساعة:دقيقة)", "From (HH:MM)")) }, singleLine = true)
+                OutlinedTextField(end, { end = it }, label = { Text(t("لحد", "Until")) }, singleLine = true)
+                Spacer(Modifier.height(6.dp))
+                val labels = if (com.elgamal.wifimanager.ui.LocalAr.current) listOf("إثنين", "تلات", "أربع", "خميس", "جمعة", "سبت", "حد") else listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+                Row { (1..4).forEach { d -> FilterChip(d in days, { days = if (d in days) days - d else days + d }, { Text(labels[d - 1]) }, Modifier.padding(2.dp)) } }
+                Row { (5..7).forEach { d -> FilterChip(d in days, { days = if (d in days) days - d else days + d }, { Text(labels[d - 1]) }, Modifier.padding(2.dp)) } }
+            }
+        },
+        confirmButton = {
+            val ok = parse(start) != null && parse(end) != null && days.isNotEmpty()
+            Button(enabled = ok, onClick = { onSave(parse(start)!!, parse(end)!!, days) }) { Text(t("حفظ", "Save")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("إلغاء", "Cancel")) } })
+}

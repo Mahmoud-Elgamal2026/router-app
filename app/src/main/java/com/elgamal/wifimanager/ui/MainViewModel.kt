@@ -1,0 +1,229 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.elgamal.wifimanager.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.elgamal.wifimanager.app.WifiApp
+import com.elgamal.wifimanager.core.AccessPoint
+import com.elgamal.wifimanager.core.Band
+import com.elgamal.wifimanager.core.ChannelAnalyzer
+import com.elgamal.wifimanager.core.ChannelReport
+import com.elgamal.wifimanager.data.KnownDevice
+import com.elgamal.wifimanager.data.SpeedResult
+import com.elgamal.wifimanager.net.DataUsage
+import com.elgamal.wifimanager.net.DataUsageInfo
+import com.elgamal.wifimanager.net.Device
+import com.elgamal.wifimanager.net.DiagnosticReport
+import com.elgamal.wifimanager.net.Diagnostics
+import com.elgamal.wifimanager.net.LinkSnapshot
+import com.elgamal.wifimanager.net.ScanProgress
+import com.elgamal.wifimanager.net.SpeedProgress
+import com.elgamal.wifimanager.net.SpeedTester
+import com.elgamal.wifimanager.net.WifiScanner
+import com.elgamal.wifimanager.net.Pinger
+import com.elgamal.wifimanager.router.RouterDevice
+import com.elgamal.wifimanager.router.RouterException
+import com.elgamal.wifimanager.router.RouterInfo
+import com.elgamal.wifimanager.router.WanInfo
+import com.elgamal.wifimanager.router.WifiConfig
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class RouterState(
+    val busy: Boolean = false,
+    val loggedIn: Boolean = false,
+    val info: RouterInfo? = null,
+    val wifi: List<WifiConfig> = emptyList(),
+    val devices: List<RouterDevice> = emptyList(),
+    val wan: WanInfo? = null,
+    val error: RouterException? = null,
+    val message: String? = null
+)
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    val wa = app as WifiApp
+    val store = wa.store
+    private val wifiScanner = WifiScanner(app)
+
+    private val _link = MutableStateFlow(LinkSnapshot.EMPTY)
+    val link: StateFlow<LinkSnapshot> = _link.asStateFlow()
+
+    private val _aps = MutableStateFlow<List<AccessPoint>>(emptyList())
+    val aps: StateFlow<List<AccessPoint>> = _aps.asStateFlow()
+
+    private val _scan = MutableStateFlow<ScanProgress?>(null)
+    val scan: StateFlow<ScanProgress?> = _scan.asStateFlow()
+
+    private val _speed = MutableStateFlow<SpeedProgress?>(null)
+    val speed: StateFlow<SpeedProgress?> = _speed.asStateFlow()
+    private val _speedError = MutableStateFlow<String?>(null)
+    val speedError: StateFlow<String?> = _speedError.asStateFlow()
+
+    private val _diag = MutableStateFlow<DiagnosticReport?>(null)
+    val diag: StateFlow<DiagnosticReport?> = _diag.asStateFlow()
+    private val _diagBusy = MutableStateFlow(false)
+    val diagBusy: StateFlow<Boolean> = _diagBusy.asStateFlow()
+
+    private val _router = MutableStateFlow(RouterState())
+    val router: StateFlow<RouterState> = _router.asStateFlow()
+
+    private val _live = MutableStateFlow<List<Int>>(emptyList())
+    /** Live signal (dBm) for the room survey. */
+    val live: StateFlow<List<Int>> = _live.asStateFlow()
+
+    private var linkJob: Job? = null
+
+    init { startLinkUpdates() }
+
+    fun startLinkUpdates() {
+        linkJob?.cancel()
+        linkJob = viewModelScope.launch {
+            while (isActive) {
+                val s = wa.network.snapshot()
+                _link.value = s
+                s.rssi?.let { r -> _live.value = (_live.value + r).takeLast(60) }
+                delay(2000)
+            }
+        }
+    }
+
+    fun refreshAps() = viewModelScope.launch { _aps.value = wifiScanner.scan() }
+
+    fun channelReport(band: Band): ChannelReport? {
+        val l = _link.value
+        val list = _aps.value
+        if (list.isEmpty()) return null
+        return ChannelAnalyzer.analyze(list, l.ssid, band, if (l.band == band) l.channel else null)
+    }
+
+    fun accessPointsOfMyNetwork(): List<List<AccessPoint>> = ChannelAnalyzer.estimateAccessPoints(_aps.value, _link.value.ssid)
+
+    // ---------- devices ----------
+    private var scanJob: Job? = null
+
+    fun scanDevices() {
+        if (scanJob?.isActive == true) return
+        scanJob = viewModelScope.launch {
+            val link = wa.network.snapshot()
+            _scan.value = ScanProgress(0, 1, emptyList(), false, "start")
+            val routerDevs = try {
+                wa.routers.current()?.takeIf { it.loggedIn }?.devices() ?: emptyList()
+            } catch (e: Exception) { emptyList() }
+            val found = wa.scanner.scan(link, { p -> _scan.value = p.copy(found = merge(p.found, routerDevs)) })
+            val merged = merge(found, routerDevs)
+            remember(merged)
+            _scan.value = ScanProgress(1, 1, merged, true, "done")
+        }
+    }
+
+    /** Joins what the network scan found with the router's own list (which has MAC addresses and names). */
+    private fun merge(found: List<Device>, routerDevs: List<RouterDevice>): List<Device> {
+        val known = store.devices.value.associateBy { it.key }
+        val byIp = found.associateBy { it.ip }.toMutableMap()
+        routerDevs.filter { it.active && it.ip != null }.forEach { r ->
+            val d = byIp[r.ip!!]
+            byIp[r.ip] = (d ?: Device(ip = r.ip)).copy(
+                mac = d?.mac ?: r.mac, routerName = r.name, vendor = d?.vendor ?: wa.oui.vendorFor(r.mac),
+                connection = r.conn.name, blocked = r.blocked == true
+            )
+        }
+        return byIp.values.map { d ->
+            val k = known[d.key] ?: known["ip:${d.ip}"]
+            d.copy(customName = k?.customName, isNew = k == null && known.isNotEmpty())
+        }.sortedWith(compareBy({ !it.isGateway }, { !it.isSelf }, { com.elgamal.wifimanager.core.Ipv4.sortKey(it.ip) }))
+    }
+
+    private fun remember(list: List<Device>) {
+        val now = System.currentTimeMillis()
+        store.updateDevices { old ->
+            val m = old.associateBy { it.key }.toMutableMap()
+            list.filterNot { it.isSelf }.forEach { d ->
+                val o = m[d.key] ?: m.remove("ip:${d.ip}")
+                m[d.key] = (o ?: KnownDevice(key = d.key, firstSeen = now)).copy(
+                    ip = d.ip, mac = d.mac ?: o?.mac, lastName = d.bestName ?: o?.lastName, vendor = d.vendor ?: o?.vendor, lastSeen = now
+                )
+            }
+            m.values.toList()
+        }
+    }
+
+    fun rename(key: String, name: String?) {
+        store.updateDevices { l ->
+            if (l.none { it.key == key }) l + KnownDevice(key = key, customName = name, firstSeen = System.currentTimeMillis())
+            else l.map { if (it.key == key) it.copy(customName = name?.ifBlank { null }) else it }
+        }
+        _scan.value = _scan.value?.let { s -> s.copy(found = s.found.map { if (it.key == key) it.copy(customName = name?.ifBlank { null }) else it }) }
+    }
+
+    fun setTrusted(key: String, trusted: Boolean) = store.updateDevices { l -> l.map { if (it.key == key) it.copy(trusted = trusted) else it } }
+
+    suspend fun pingDevice(ip: String) = Pinger.ping(ip, 5, 1000)
+
+    // ---------- speed ----------
+    private var speedJob: Job? = null
+
+    fun runSpeedTest() {
+        if (speedJob?.isActive == true) return
+        _speedError.value = null
+        speedJob = viewModelScope.launch {
+            try {
+                val link = wa.network.snapshot()
+                val gw = link.gateway?.let { Pinger.ping(it, 4, 800).avgMs }
+                val r = SpeedTester().run { _speed.value = it }
+                store.addSpeedResult(SpeedResult(System.currentTimeMillis(), r.downMbps ?: 0.0, r.upMbps ?: 0.0, r.pingMs ?: 0.0, r.jitterMs ?: 0.0, gw, r.server, link.ssid))
+            } catch (e: Exception) {
+                _speedError.value = e.message ?: "error"
+                _speed.value = null
+            }
+        }
+    }
+
+    fun cancelSpeedTest() { speedJob?.cancel(); _speed.value = null }
+
+    // ---------- diagnostics ----------
+    fun runDiagnostics() = viewModelScope.launch {
+        _diagBusy.value = true
+        val l = wa.network.snapshot()
+        if (_aps.value.isEmpty()) _aps.value = wifiScanner.scan()
+        val cong = l.band?.let { channelReport(it)?.congestion }
+        _diag.value = Diagnostics.run(l, cong)
+        _diagBusy.value = false
+    }
+
+    fun dataUsage(): DataUsageInfo? = store.settings.value.let { DataUsage.mobileUsage(getApplication(), it.dataCycleStartDay, it.dataBundleGb.takeIf { g -> g > 0 } ?: 0.0) }
+
+    // ---------- router ----------
+    fun routerRun(block: suspend (RouterState) -> RouterState) = viewModelScope.launch {
+        _router.value = _router.value.copy(busy = true, error = null, message = null)
+        _router.value = try {
+            block(_router.value).copy(busy = false)
+        } catch (e: RouterException) {
+            _router.value.copy(busy = false, error = e, loggedIn = wa.routers.current()?.loggedIn == true)
+        } catch (e: IllegalArgumentException) {
+            _router.value.copy(busy = false, message = e.message)
+        } catch (e: Exception) {
+            _router.value.copy(busy = false, error = RouterException(com.elgamal.wifimanager.router.FailReason.HTTP_ERROR, e.message))
+        }
+    }
+
+    fun setRouterMessage(m: String?) { _router.value = _router.value.copy(message = m, error = null) }
+
+    fun refreshRouter() = routerRun { s ->
+        val a = wa.routers.current() ?: return@routerRun s
+        if (!a.loggedIn) return@routerRun s.copy(loggedIn = false)
+        val info = try { a.info() } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e; null }
+        val wifi = try { a.wifi() } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e; emptyList() }
+        val devs = try { a.devices() } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e; emptyList() }
+        val wan = try { a.wan() } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e; null }
+        s.copy(loggedIn = true, info = info, wifi = wifi, devices = devs, wan = wan)
+    }
+
+    fun routerLoggedOut() { _router.value = RouterState() }
+}

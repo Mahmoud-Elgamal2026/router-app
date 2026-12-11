@@ -1,0 +1,547 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.elgamal.wifimanager.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import com.elgamal.wifimanager.data.RouterProfile
+import com.elgamal.wifimanager.data.SecretBox
+import com.elgamal.wifimanager.net.PasswordCheck
+import com.elgamal.wifimanager.router.Capability
+import com.elgamal.wifimanager.router.DiagnosticExport
+import com.elgamal.wifimanager.router.FailReason
+import com.elgamal.wifimanager.router.PageAssistant
+import com.elgamal.wifimanager.router.RouterDetector
+import com.elgamal.wifimanager.router.RouterException
+import com.elgamal.wifimanager.router.RouterKind
+import com.elgamal.wifimanager.router.SecurityCheck
+import com.elgamal.wifimanager.router.WifiConfig
+import com.elgamal.wifimanager.ui.AppCard
+import com.elgamal.wifimanager.ui.ConfirmDialog
+import com.elgamal.wifimanager.ui.DangerButton
+import com.elgamal.wifimanager.ui.GradientHeader
+import com.elgamal.wifimanager.ui.InfoRow
+import com.elgamal.wifimanager.ui.LocalAr
+import com.elgamal.wifimanager.ui.MainViewModel
+import com.elgamal.wifimanager.ui.Pill
+import com.elgamal.wifimanager.ui.PrimaryButton
+import com.elgamal.wifimanager.ui.SecondaryButton
+import com.elgamal.wifimanager.ui.SectionTitle
+import com.elgamal.wifimanager.ui.SubScreen
+import com.elgamal.wifimanager.ui.t
+import com.elgamal.wifimanager.ui.theme.Danger
+import com.elgamal.wifimanager.ui.theme.Good
+import com.elgamal.wifimanager.ui.theme.Warn
+import kotlinx.coroutines.launch
+
+@Composable
+fun routerErrorText(e: RouterException): String = when (e.reason) {
+    FailReason.WRONG_PASSWORD -> t("كلمة السر غلط. المطلوب كلمة سر صفحة الراوتر اللي على الاستيكر تحت الراوتر (مش كلمة سر الواي فاي).", "Wrong password. Use the router page password from the sticker under the router (not the Wi-Fi password).")
+    FailReason.LOCKED -> t("الراوتر قفل الدخول مؤقتًا بعد محاولات كتير${e.lockSeconds?.let { "، استنى $it ثانية" } ?: ""}.", "The router locked sign-in after too many tries${e.lockSeconds?.let { "; wait $it seconds" } ?: ""}.")
+    FailReason.OTHER_USER -> t("في حد تاني فاتح صفحة الراوتر دلوقتي. اقفلها من الجهاز التاني أو استنى ٥ دقايق.", "Someone else has the router page open. Close it on the other device or wait 5 minutes.")
+    FailReason.UNREACHABLE -> t("مش قادر أوصل للراوتر على العنوان ده. اتأكد إنك على الواي فاي بتاعه وجرب «اكتشف».", "Can't reach the router at this address. Make sure you're on its Wi-Fi and try \"Detect\".")
+    FailReason.UNKNOWN_FIRMWARE -> t("نسخة برنامج الراوتر دي مختلفة عن المعروف. سجّل دخول من «صفحة الراوتر» جوه التطبيق، وابعتلي «ملف التشخيص» عشان أضيف دعمها.", "This router firmware is different from the known ones. Sign in on the router page inside the app, and send the diagnostic file so support can be added.")
+    FailReason.SESSION_EXPIRED -> t("الجلسة خلصت. سجّل دخول تاني.", "Session expired. Sign in again.")
+    FailReason.NOT_SUPPORTED -> t("الراوتر ده مش بيدعم الخاصية دي من التطبيق. تقدر تعملها من صفحة الراوتر.", "This router doesn't support that from the app. You can do it on the router page.")
+    FailReason.HTTP_ERROR -> t("الراوتر رد بخطأ: ${e.detail ?: ""}", "The router returned an error: ${e.detail ?: ""}")
+    FailReason.CANCELLED -> t("اتلغت.", "Cancelled.")
+}
+
+private fun copy(ctx: Context, text: String) {
+    (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("router", text))
+}
+
+@Composable
+fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
+    val state by vm.router.collectAsState()
+    val routers by vm.store.routers.collectAsState()
+    val settings by vm.store.settings.collectAsState()
+    val link by vm.link.collectAsState()
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<String?>(null) }
+    var editWifi by remember { mutableStateOf<WifiConfig?>(null) }
+    var guestDialog by remember { mutableStateOf(false) }
+    var restore by remember { mutableStateOf(false) }
+
+    LaunchedEffect(link.ssid, link.gateway) { if (link.isWifi) vm.wa.routers.autoSelect(link) }
+    val active = routers.firstOrNull { it.id == settings.activeRouterId } ?: routers.firstOrNull()
+    val adapter = active?.let { vm.wa.routers.adapterFor(it) }
+    val loggedIn = adapter?.loggedIn == true
+
+    SubScreen(t("الراوتر", "Router"), null) {
+        // Saved routers (home, work...)
+        if (routers.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            routers.forEach { p ->
+                FilterChip(p.id == active?.id, { vm.wa.routers.setActive(p.id); vm.routerLoggedOut() }, { Text(p.label) })
+            }
+            FilterChip(false, { editing = false; adding = true }, { Text("+ " + t("راوتر", "router")) })
+        }
+
+        if (active == null || adding) {
+            RouterSetup(vm, existing = if (editing) active else null, onDone = { adding = false; editing = false }, onCancel = if (routers.isNotEmpty()) ({ adding = false; editing = false }) else null, go = go)
+            return@SubScreen
+        }
+
+        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        state.error?.let { e ->
+            AppCard {
+                Text(routerErrorText(e), color = Danger, fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { showLog = !showLog }) { Text(t("سجل المحاولات", "Attempts log")) }
+                    TextButton(onClick = { adapter?.let { copy(ctx, it.log.report("Router app ${active.label} ${active.host}")) } }) { Text(t("انسخ التقرير", "Copy report")) }
+                }
+            }
+        }
+        state.message?.let { AppCard { Text(if (it == "OK") t("تم.", "Done.") else it, color = Good) } }
+
+        if (!loggedIn) {
+            LoginCard(vm, active, go)
+        } else {
+            GradientHeader {
+                Text(state.info?.model ?: active.label, color = androidx.compose.ui.graphics.Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(active.host, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f))
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("${state.devices.count { it.active }} " + t("جهاز", "devices"), androidx.compose.ui.graphics.Color.White)
+                    state.wan?.status?.let { Pill(it, androidx.compose.ui.graphics.Color.White) }
+                }
+            }
+            AppCard {
+                InfoRow(t("عنوان الإنترنت (WAN)", "Internet address (WAN)"), state.wan?.ip)
+                InfoRow(t("نوع الاتصال", "Connection type"), state.wan?.type)
+                InfoRow(t("إصدار البرنامج", "Firmware"), state.info?.firmware)
+                InfoRow(t("إصدار الهاردوير", "Hardware"), state.info?.hardware)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton(t("تحديث", "Refresh")) { vm.refreshRouter() }
+                    SecondaryButton(t("خروج", "Sign out")) { scope.launch { adapter?.logout(); vm.routerLoggedOut() } }
+                }
+            }
+
+            SecurityCard(state.info?.model ?: active.label, state.info?.firmware, state.wifi, link.ssid)
+
+            SectionTitle(t("شبكات الواي فاي", "Wi-Fi networks"))
+            if (state.wifi.isEmpty()) AppCard { Text(t("ما قدرتش أقرا إعدادات الواي فاي من النسخة دي. تقدر تغيّرها من «صفحة الراوتر».", "Couldn't read Wi-Fi settings on this firmware. You can change them on the router page.")) }
+            state.wifi.forEach { w -> WifiCard(w) { editWifi = w } }
+
+            SectionTitle(t("شبكة الضيوف", "Guest network"))
+            GuestCard(vm, active) { guestDialog = true }
+
+            SectionTitle(t("الأجهزة المتصلة (${state.devices.size})", "Connected devices (${state.devices.size})"))
+            AppCard {
+                if (state.devices.isEmpty()) Text(t("القايمة فاضية أو مش متاحة في النسخة دي.", "The list is empty or not available on this firmware."))
+                state.devices.sortedByDescending { it.active }.take(40).forEach { d ->
+                    val known = vm.store.devices.value.firstOrNull { it.key == d.mac }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(known?.customName ?: d.name ?: vm.wa.oui.vendorFor(d.mac) ?: d.mac, fontWeight = FontWeight.Medium)
+                            Text("${d.ip ?: "-"} · ${d.mac} · ${d.conn.name}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (!d.active) Pill(t("مش متصل", "offline"), MaterialTheme.colorScheme.outline)
+                        TextButton(onClick = {
+                            if (Capability.BLOCK in adapter?.capabilities.orEmpty()) go("device/${d.mac}") else go("routerweb/block:${d.mac}")
+                        }) { Text(t("حظر", "Block"), color = Danger) }
+                    }
+                }
+            }
+
+            SectionTitle(t("أدوات", "Tools"))
+            AppCard {
+                SecondaryButton(t("افتح صفحة الراوتر", "Open router page"), Modifier.fillMaxWidth()) { go("routerweb") }
+                if (vm.wa.routers.snapshots(active).isNotEmpty()) SecondaryButton(t("رجّع الإعدادات القديمة", "Restore previous settings"), Modifier.fillMaxWidth()) { restore = true }
+                SecondaryButton(t("صدّر ملف تشخيص (من غير كلمات سر)", "Export diagnostic file (no passwords)"), Modifier.fillMaxWidth()) {
+                    scope.launch {
+                        val a = adapter ?: return@launch
+                        val f = DiagnosticExport.export(ctx, a, "Router app ${state.info?.model ?: ""} ${state.info?.firmware ?: ""}")
+                        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                        ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                            type = "application/zip"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }, null))
+                    }
+                }
+                TextButton(onClick = { showLog = !showLog }) { Text(t("سجل المحاولات", "Attempts log")) }
+            }
+            AppCard {
+                Text(t("إجراءات خطيرة", "Dangerous actions"), color = Danger, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DangerButton(t("ريستارت الراوتر", "Restart router")) { confirm = "reboot" }
+                    DangerButton(t("ضبط المصنع", "Factory reset")) { confirm = "reset" }
+                }
+            }
+        }
+
+        if (showLog && adapter != null) AppCard {
+            val report = adapter.log.report("Router app · ${active.label} · ${active.host}")
+            Text(report, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+            TextButton(onClick = { copy(ctx, report) }) { Text(t("انسخ التقرير", "Copy report")) }
+        }
+
+        SectionTitle(t("الراوتر المحفوظ", "Saved router"))
+        AppCard {
+            InfoRow(t("الاسم", "Name"), active.label)
+            InfoRow(t("العنوان", "Address"), active.host)
+            InfoRow(t("النوع", "Type"), active.adapterId)
+            InfoRow(t("بيتختار لوحده على شبكة", "Auto-selected on network"), active.ssidHint)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton(t("تعديل", "Edit")) { editing = true; adding = true }
+                TextButton(onClick = { confirm = "delete" }) { Text(t("حذف", "Delete"), color = Danger) }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+
+    confirm?.let { c ->
+        when (c) {
+            "reboot" -> ConfirmDialog(t("ريستارت الراوتر", "Restart router"), t("الإنترنت والواي فاي هيفصلوا حوالي دقيقتين عند كل الأجهزة.", "Internet and Wi-Fi drop for about two minutes on all devices."),
+                t("ريستارت", "Restart"), danger = true, onConfirm = { vm.routerRun { s -> adapter!!.reboot(); vm.routerLoggedOut(); s.copy(loggedIn = false, message = "OK") } }, onDismiss = { confirm = null })
+            "reset" -> ConfirmDialog(t("ضبط المصنع", "Factory reset"),
+                t("كل إعدادات الراوتر هتتمسح: اسم الشبكة، كلمة السر، وإعدادات الإنترنت (ممكن تحتاج تكلم WE يرجعوا الإعدادات). متأكد؟", "All router settings will be erased: network name, password and internet settings (you may need your provider to set it up again). Are you sure?"),
+                t("امسح كل حاجة", "Erase everything"), danger = true, onConfirm = { vm.routerRun { s -> adapter!!.factoryReset(); vm.routerLoggedOut(); s.copy(loggedIn = false, message = "OK") } }, onDismiss = { confirm = null })
+            "delete" -> ConfirmDialog(t("حذف الراوتر المحفوظ", "Delete saved router"), t("هيتمسح من التطبيق بس، الراوتر نفسه مش هيتأثر.", "Removed from the app only; the router itself is not changed."),
+                t("حذف", "Delete"), danger = true, onConfirm = { active?.let { vm.wa.routers.deleteProfile(it.id) }; vm.routerLoggedOut() }, onDismiss = { confirm = null })
+        }
+    }
+    editWifi?.let { w -> WifiEditDialog(vm, active!!, w, go) { editWifi = null } }
+    if (guestDialog && active != null) GuestDialog(vm, active, go) { guestDialog = false }
+    if (restore && active != null) RestoreDialog(vm, active, go) { restore = false }
+}
+
+@Composable
+private fun RouterSetup(vm: MainViewModel, existing: RouterProfile?, onDone: () -> Unit, onCancel: (() -> Unit)?, go: (String) -> Unit) {
+    val link by vm.link.collectAsState()
+    val scope = rememberCoroutineScope()
+    var label by remember { mutableStateOf(existing?.label ?: "") }
+    var host by remember { mutableStateOf(existing?.host ?: link.gateway ?: "192.168.1.1") }
+    var kind by remember { mutableStateOf(existing?.adapterId?.let { runCatching { RouterKind.valueOf(it) }.getOrNull() } ?: RouterKind.ZTE_H188A) }
+    var detected by remember { mutableStateOf<String?>(null) }
+    var detecting by remember { mutableStateOf(false) }
+    var user by remember { mutableStateOf(existing?.username ?: "admin") }
+    val defaultLabel = t("البيت", "Home")
+    AppCard {
+        Text(t("إضافة راوتر", "Add a router"), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(label, { label = it }, label = { Text(t("اسم (البيت، الشغل...)", "Name (Home, Work...)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(host, { host = it }, label = { Text(t("عنوان الراوتر", "Router address")) }, singleLine = true, modifier = Modifier.weight(1f),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+            Spacer(Modifier.width(8.dp))
+            Button(enabled = !detecting, onClick = {
+                detecting = true
+                scope.launch {
+                    var found: RouterDetector.Guess? = null
+                    for (c in listOf(host) + RouterDetector.candidates(link.gateway)) { found = RouterDetector.detect(c); if (found != null) break }
+                    detecting = false
+                    if (found != null) { host = found.address; kind = found.kind; detected = found.label } else detected = ""
+                }
+            }) { Text(if (detecting) "..." else t("اكتشف", "Detect")) }
+        }
+        detected?.let { Text(if (it.isEmpty()) t("ما لقيتش راوتر. اتأكد إنك على الواي فاي.", "No router found. Make sure you're on Wi-Fi.") else t("لقيت: $it", "Found: $it"), color = if (it.isEmpty()) Warn else Good) }
+        Spacer(Modifier.height(6.dp))
+        Text(t("نوع الراوتر", "Router type"), style = MaterialTheme.typography.labelMedium)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(RouterKind.ZTE_H188A to "ZTE H188A", RouterKind.ZTE_GENERIC to "ZTE", RouterKind.TR064 to "TR-064 / FRITZ!Box", RouterKind.OPENWRT to "OpenWrt", RouterKind.GENERIC to t("تاني", "Other")).forEach { (k, n) ->
+                FilterChip(kind == k, { kind = k }, { Text(n) })
+            }
+        }
+        OutlinedTextField(user, { user = it }, label = { Text(t("اسم المستخدم", "Username")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton(t("حفظ", "Save")) {
+                vm.wa.routers.reset()
+                vm.wa.routers.saveProfile(label.ifBlank { defaultLabel }, kind, host.trim(), user.trim(), null, false, link, existing?.id)
+                vm.routerLoggedOut()
+                onDone()
+            }
+            if (onCancel != null) TextButton(onClick = onCancel) { Text(t("إلغاء", "Cancel")) }
+        }
+    }
+}
+
+@Composable
+private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit) {
+    val saved = remember(p.id, p.encPassword) { vm.wa.routers.savedPassword(p) }
+    var pass by remember(p.id) { mutableStateOf(saved ?: "") }
+    var show by remember { mutableStateOf(false) }
+    var remember by remember(p.id) { mutableStateOf(saved != null) }
+    val state by vm.router.collectAsState()
+    val link by vm.link.collectAsState()
+    AppCard {
+        Text(t("تسجيل الدخول للراوتر", "Sign in to the router"), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(t("المطلوب كلمة سر صفحة الراوتر، مكتوبة على الاستيكر تحت الراوتر جنب «Password» أو «كلمة المرور». مش كلمة سر الواي فاي.",
+            "Use the router page password from the sticker under the router (next to \"Password\"). Not the Wi-Fi password."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(pass, { pass = it }, label = { Text(t("كلمة سر الراوتر", "Router password")) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = { IconButton(onClick = { show = !show }) { Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, null) } })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(remember, { remember = it }); Text(t("افتكرني (كلمة السر بتتحفظ مشفّرة على الموبايل بس)", "Remember me (stored encrypted on this phone only)"), style = MaterialTheme.typography.bodySmall)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton(t("دخول", "Sign in"), enabled = pass.isNotEmpty() && !state.busy) {
+                vm.routerRun { s ->
+                    vm.wa.routers.login(p, pass)
+                    vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, p.username, if (remember) pass else null, remember, link, p.id)
+                    s
+                }.invokeOnCompletion { vm.refreshRouter() }
+            }
+            SecondaryButton(t("ادخل من صفحة الراوتر", "Use router page")) { go("routerweb/login") }
+        }
+        Text(t("لو الدخول من التطبيق ما نفعش مع نسخة راوترك، ادخل من «صفحة الراوتر» وهكمل أنا من جلستك.", "If the app's sign-in doesn't work with your firmware, sign in on the router page and the app continues from that session."),
+            style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun WifiCard(w: WifiConfig, onEdit: () -> Unit) {
+    var show by remember { mutableStateOf(false) }
+    AppCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(w.ssid.ifBlank { "—" }, fontWeight = FontWeight.Bold)
+                Text("${w.band}${w.channel?.let { " · " + t("قناة", "ch") + " $it" } ?: ""}${w.security?.let { " · $it" } ?: ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (w.isGuest) Pill(t("ضيوف", "Guest"), MaterialTheme.colorScheme.secondary)
+            if (w.enabled == false) Pill(t("مقفولة", "Off"), MaterialTheme.colorScheme.outline)
+            if (w.hidden == true) Pill(t("مخفية", "Hidden"), Warn)
+        }
+        if (w.password != null) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (show) w.password else "••••••••", fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+            IconButton(onClick = { show = !show }) { Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, t("إظهار", "Show")) }
+            val ps = PasswordCheck.check(w.password, w.ssid).strength
+            Pill(strengthLabel(ps), strengthColor(ps))
+        }
+        TextButton(onClick = onEdit) { Text(t("تعديل الاسم / كلمة السر / الإخفاء", "Edit name / password / hidden")) }
+    }
+}
+
+@Composable
+fun strengthLabel(s: PasswordCheck.Strength) = when (s) {
+    PasswordCheck.Strength.VERY_WEAK -> t("ضعيفة جدًا", "Very weak"); PasswordCheck.Strength.WEAK -> t("ضعيفة", "Weak")
+    PasswordCheck.Strength.OK -> t("مقبولة", "OK"); PasswordCheck.Strength.STRONG -> t("قوية", "Strong")
+}
+
+fun strengthColor(s: PasswordCheck.Strength) = when (s) {
+    PasswordCheck.Strength.VERY_WEAK, PasswordCheck.Strength.WEAK -> Danger; PasswordCheck.Strength.OK -> Warn; PasswordCheck.Strength.STRONG -> Good
+}
+
+@Composable
+private fun SecurityCard(model: String?, firmware: String?, wifi: List<WifiConfig>, ssid: String?) {
+    val ar = LocalAr.current
+    val issues = SecurityCheck.matchFirmware(model, firmware)
+    val maybe = if (firmware == null) SecurityCheck.possibleForModel(model) else emptyList()
+    val weak = wifi.filter { !it.isGuest && it.password != null && PasswordCheck.check(it.password, it.ssid).strength <= PasswordCheck.Strength.WEAK }
+    val oldSec = wifi.filter { it.security?.contains("WEP", true) == true || it.security?.contains("TKIP", true) == true || it.security.equals("None", true) }
+    SectionTitle(t("فحص الأمان", "Security check"))
+    AppCard {
+        if (issues.isEmpty() && maybe.isEmpty() && weak.isEmpty() && oldSec.isEmpty()) {
+            Text(t("مفيش مشاكل معروفة للموديل والنسخة دي في قايمة التطبيق.", "No known issues for this model and firmware in the app's list."), color = Good, fontWeight = FontWeight.Medium)
+        }
+        issues.forEach { i ->
+            Text("${i.id} · ${i.severity}", color = Danger, fontWeight = FontWeight.Bold)
+            Text(if (ar) i.titleAr else i.titleEn)
+            Text(if (ar) i.adviceAr else i.adviceEn, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(8.dp))
+        }
+        maybe.forEach { i ->
+            Text("${i.id}", color = Warn, fontWeight = FontWeight.Bold)
+            Text(t("الموديل ده عليه ثغرة معروفة في بعض النسخ. ما قدرتش أقرا نسخة البرنامج، فاتأكد منها في صفحة الراوتر (الحالة ← معلومات الجهاز).", "This model has a known flaw in some firmware versions. I couldn't read the firmware version; check it on the router page (Status → Device info)."))
+            Spacer(Modifier.height(8.dp))
+        }
+        weak.forEach { w -> Text(t("كلمة سر «${w.ssid}» ضعيفة. اضغط تعديل واختار «اقترح كلمة سر قوية».", "The password of \"${w.ssid}\" is weak. Tap Edit and choose \"Suggest a strong password\"."), color = Danger) }
+        oldSec.forEach { w -> Text(t("تشفير «${w.ssid}» قديم (${w.security}). غيّره لـ WPA2-AES أو WPA3 من صفحة الراوتر.", "\"${w.ssid}\" uses old encryption (${w.security}). Switch to WPA2-AES or WPA3 on the router page."), color = Danger) }
+        Text(t("قايمة الثغرات جوه التطبيق، آخر تحديث ${SecurityCheck.LIST_UPDATED}. مش بتتحدث لوحدها من النت.", "The flaw list is built into the app, last updated ${SecurityCheck.LIST_UPDATED}. It doesn't update itself online."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun WifiEditDialog(vm: MainViewModel, p: RouterProfile, w: WifiConfig, go: (String) -> Unit, onDismiss: () -> Unit) {
+    var ssid by remember { mutableStateOf(w.ssid) }
+    var pass by remember { mutableStateOf(w.password ?: "") }
+    var hidden by remember { mutableStateOf(w.hidden == true) }
+    val adapter = vm.wa.routers.current()
+    val native = adapter != null && Capability.WIFI_WRITE in adapter.capabilities
+    val check = PasswordCheck.check(pass, ssid)
+    val title = t("إعدادات SSID", "SSID settings")
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(w.band + " · " + w.ssid) },
+        text = {
+            Column {
+                OutlinedTextField(ssid, { ssid = it }, label = { Text(t("اسم الشبكة", "Network name")) }, singleLine = true)
+                OutlinedTextField(pass, { pass = it }, label = { Text(t("كلمة السر (٨ حروف على الأقل)", "Password (min 8 characters)")) }, singleLine = true, isError = pass.isNotEmpty() && pass.length < 8)
+                if (pass.isNotEmpty()) Pill(strengthLabel(check.strength), strengthColor(check.strength))
+                TextButton(onClick = { pass = PasswordCheck.generate(14) }) { Text(t("اقترح كلمة سر قوية", "Suggest a strong password")) }
+                Row(verticalAlignment = Alignment.CenterVertically) { Switch(hidden, { hidden = it }); Spacer(Modifier.width(8.dp)); Text(t("إخفاء الشبكة", "Hide network")) }
+                Text(t("لو غيّرت كلمة السر، كل الأجهزة هتفصل ولازم تدخل الجديدة عليها. التطبيق بيحفظ الإعدادات القديمة قبل أول تغيير عشان ترجعها لو حبيت.",
+                    "Changing the password disconnects every device until you enter the new one. The app keeps the old settings before the first change so you can restore them."),
+                    style = MaterialTheme.typography.bodySmall)
+                if (!native) Text(t("هتتفتح صفحة الراوتر والتطبيق يملا الخانات، وأنت تضغط «تطبيق».", "The router page opens with the fields filled; you press Apply."), style = MaterialTheme.typography.bodySmall, color = Warn)
+            }
+        },
+        confirmButton = {
+            Button(enabled = ssid.isNotBlank() && (pass.isEmpty() || pass.length >= 8), onClick = {
+                vm.wa.routers.snapshotBeforeChange(p, w)
+                val newPass = pass.takeIf { it.isNotEmpty() && it != w.password }
+                val newSsid = ssid.takeIf { it != w.ssid }
+                val newHidden = hidden.takeIf { it != (w.hidden == true) }
+                if (native) {
+                    vm.routerRun { s -> adapter!!.setWifi(w.id, newSsid, newPass, newHidden, null); s.copy(message = "OK") }.invokeOnCompletion { vm.refreshRouter() }
+                } else {
+                    PendingWrite.title = title
+                    PendingWrite.values = buildMap {
+                        newSsid?.let { put(PageAssistant.Field.SSID, it) }
+                        newPass?.let { put(PageAssistant.Field.PASSWORD, it) }
+                        newHidden?.let { put(PageAssistant.Field.HIDDEN, if (it) "1" else "0") }
+                    }
+                    if (PendingWrite.values.isNotEmpty()) go("routerweb/apply")
+                }
+                onDismiss()
+            }) { Text(t("حفظ", "Save")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("إلغاء", "Cancel")) } })
+}
+
+@Composable
+private fun GuestCard(vm: MainViewModel, p: RouterProfile, onStart: () -> Unit) {
+    val g by vm.store.guest.collectAsState()
+    val active = g?.takeIf { !it.closed && it.routerId == p.id && it.expiresAt > System.currentTimeMillis() }
+    AppCard {
+        if (active != null) {
+            val left = ((active.expiresAt - System.currentTimeMillis()) / 60000).coerceAtLeast(0)
+            Text(active.ssid, fontWeight = FontWeight.Bold)
+            Text(t("كلمة السر: ", "Password: ") + (SecretBox.decrypt(active.encPassword) ?: "—"), fontFamily = FontFamily.Monospace)
+            Text(t("بتنتهي بعد ${left / 60} ساعة و${left % 60} دقيقة", "Expires in ${left / 60} h ${left % 60} min"), color = Warn)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton(t("وقّف دلوقتي", "End now")) { vm.store.setGuest(active.copy(expiresAt = System.currentTimeMillis() - 1)); com.elgamal.wifimanager.work.Scheduler.apply(vm.wa, vm.store.settings.value) }
+            }
+        } else {
+            Text(t("افتح شبكة ضيوف بضغطة، بكلمة سر جديدة بتنتهي لوحدها بعد كام ساعة. ضيوفك ما يعرفوش كلمة سر شبكتك الأساسية.", "Open a guest network in one tap with a new password that expires after a few hours. Guests never learn your main password."))
+            Spacer(Modifier.height(6.dp))
+            PrimaryButton(t("افتح شبكة ضيوف", "Open guest network")) { onStart() }
+        }
+    }
+}
+
+@Composable
+private fun GuestDialog(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit, onDismiss: () -> Unit) {
+    val state by vm.router.collectAsState()
+    val settings by vm.store.settings.collectAsState()
+    val guestCfg = state.wifi.firstOrNull { it.isGuest }
+    var ssid by remember { mutableStateOf(guestCfg?.ssid?.ifBlank { null } ?: "Guest") }
+    var pass by remember { mutableStateOf(vm.wa.routers.newGuestPassword()) }
+    var hours by remember { mutableStateOf(settings.guestHours) }
+    val adapter = vm.wa.routers.current()
+    val native = adapter != null && Capability.GUEST in adapter.capabilities && guestCfg != null
+    val title = t("شبكة الضيوف (SSID2)", "Guest network (SSID2)")
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(t("شبكة ضيوف", "Guest network")) },
+        text = {
+            Column {
+                OutlinedTextField(ssid, { ssid = it }, label = { Text(t("اسم شبكة الضيوف", "Guest network name")) }, singleLine = true)
+                OutlinedTextField(pass, { pass = it }, label = { Text(t("كلمة السر", "Password")) }, singleLine = true)
+                Text(t("المدة", "Duration"), style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf(2, 4, 8, 24).forEach { h -> FilterChip(hours == h, { hours = h }, { Text("${h}h") }) } }
+                if (!native) Text(t("الراوتر هيتفتح في التطبيق: افتح «شبكة الضيوف» أو SSID2، اضغط «املا الخانات» وبعدها «تطبيق». ولما المدة تخلص هيجيلك تنبيه تقفلها بضغطة.",
+                    "The router page opens: go to Guest network or SSID2, tap \"Fill fields\", then Apply. When the time is up you'll get a reminder to turn it off."),
+                    style = MaterialTheme.typography.bodySmall, color = Warn)
+            }
+        },
+        confirmButton = {
+            Button(enabled = ssid.isNotBlank() && pass.length >= 8, onClick = {
+                vm.store.updateSettings { it.copy(guestHours = hours) }
+                val cfg = guestCfg ?: WifiConfig("guest", "2.4 GHz", ssid, pass, false, null, null, true, true)
+                vm.wa.routers.startGuest(p, cfg.copy(ssid = ssid), pass, hours)
+                com.elgamal.wifimanager.work.Scheduler.apply(vm.wa, vm.store.settings.value)
+                if (native) {
+                    vm.routerRun { s -> adapter!!.setWifi(guestCfg!!.id, ssid, pass, false, null, true); s.copy(message = "OK") }.invokeOnCompletion { vm.refreshRouter() }
+                } else {
+                    PendingWrite.title = title
+                    PendingWrite.values = mapOf(PageAssistant.Field.SSID to ssid, PageAssistant.Field.PASSWORD to pass, PageAssistant.Field.ENABLE to "1")
+                    go("routerweb/apply")
+                }
+                onDismiss()
+            }) { Text(t("افتح", "Open")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("إلغاء", "Cancel")) } })
+}
+
+@Composable
+private fun RestoreDialog(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit, onDismiss: () -> Unit) {
+    val snaps = vm.wa.routers.snapshots(p)
+    val adapter = vm.wa.routers.current()
+    val native = adapter != null && Capability.WIFI_WRITE in adapter.capabilities
+    val title = t("إعدادات SSID", "SSID settings")
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(t("رجّع الإعدادات القديمة", "Restore previous settings")) },
+        text = {
+            Column {
+                snaps.forEach { s ->
+                    Text("${s.ssid} · ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(s.time))}", fontWeight = FontWeight.Medium)
+                }
+                Text(t("هرجّع اسم الشبكة وكلمة السر والإخفاء زي ما كانوا قبل أول تغيير من التطبيق. كل الأجهزة هتفصل وترجع.", "Restores the network name, password and hidden setting from before the app's first change. Devices reconnect."),
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val s = snaps.first()
+                val pass = SecretBox.decrypt(s.encPassword)
+                if (native) vm.routerRun { st -> snaps.forEach { sn -> adapter!!.setWifi(sn.networkId, sn.ssid, SecretBox.decrypt(sn.encPassword), sn.hidden, null) }; st.copy(message = "OK") }
+                else {
+                    PendingWrite.title = title
+                    PendingWrite.values = buildMap { put(PageAssistant.Field.SSID, s.ssid); pass?.let { put(PageAssistant.Field.PASSWORD, it) }; s.hidden?.let { put(PageAssistant.Field.HIDDEN, if (it) "1" else "0") } }
+                    go("routerweb/apply")
+                }
+                onDismiss()
+            }) { Text(t("رجّع", "Restore")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("إلغاء", "Cancel")) } })
+}

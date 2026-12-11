@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Wi-Fi arcs above the router -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3.2" android:strokeLineCap="round"
+        android:pathData="M42,33 A17,17 0 0,1 66,33" />
+    <path android:strokeColor="#CCFFFFFF" android:strokeWidth="3.2" android:strokeLineCap="round"
+        android:pathData="M37,28 A24,24 0 0,1 71,28" />
+    <!-- upright router body -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M45,38 h18 a5,5 0 0,1 5,5 v31 a5,5 0 0,1 -5,5 h-18 a5,5 0 0,1 -5,-5 v-31 a5,5 0 0,1 5,-5 z" />
+    <!-- stand -->
+    <path android:fillColor="#E6FFFFFF" android:pathData="M41,80 h26 a2,2 0 0,1 2,2 v1 h-30 v-1 a2,2 0 0,1 2,-2 z" />
+    <!-- status lights -->
+    <path android:fillColor="#FF2962FF" android:pathData="M54,46 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+    <path android:fillColor="#FF7C4DFF" android:pathData="M54,53 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+    <path android:fillColor="#FF7C4DFF" android:pathData="M54,60 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+    <path android:fillColor="#FF00C853" android:pathData="M54,67 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+</vector>

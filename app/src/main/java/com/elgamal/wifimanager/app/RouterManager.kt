@@ -1,0 +1,134 @@
+package com.elgamal.wifimanager.app
+
+import android.content.Context
+import com.elgamal.wifimanager.data.GuestSession
+import com.elgamal.wifimanager.data.RouterProfile
+import com.elgamal.wifimanager.data.SecretBox
+import com.elgamal.wifimanager.data.Store
+import com.elgamal.wifimanager.data.WifiSnapshot
+import com.elgamal.wifimanager.net.LinkSnapshot
+import com.elgamal.wifimanager.net.PasswordCheck
+import com.elgamal.wifimanager.router.Capability
+import com.elgamal.wifimanager.router.FailReason
+import com.elgamal.wifimanager.router.RouterAdapter
+import com.elgamal.wifimanager.router.RouterDetector
+import com.elgamal.wifimanager.router.RouterException
+import com.elgamal.wifimanager.router.RouterKind
+import com.elgamal.wifimanager.router.WifiConfig
+import com.elgamal.wifimanager.router.ZteH188aAdapter
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+
+/** Keeps the saved routers (home, work...) and one live session for the active one. */
+class RouterManager(private val context: Context, private val store: Store) {
+    private val mutex = Mutex()
+    private var adapter: RouterAdapter? = null
+    private var adapterFor: String? = null
+
+    val profiles get() = store.routers.value
+
+    fun active(): RouterProfile? {
+        val id = store.settings.value.activeRouterId
+        return profiles.firstOrNull { it.id == id } ?: profiles.firstOrNull()
+    }
+
+    fun setActive(id: String) {
+        store.updateSettings { it.copy(activeRouterId = id) }
+    }
+
+    /** Switch to the saved router that matches the current network, if any. */
+    fun autoSelect(link: LinkSnapshot): RouterProfile? {
+        val match = profiles.firstOrNull { p -> (p.ssidHint != null && p.ssidHint == link.ssid) }
+            ?: profiles.firstOrNull { p -> p.gatewayHint != null && p.gatewayHint == link.gateway }
+        if (match != null && match.id != store.settings.value.activeRouterId) setActive(match.id)
+        return match ?: active()
+    }
+
+    fun saveProfile(label: String, kind: RouterKind, host: String, username: String, password: String?, remember: Boolean, link: LinkSnapshot, existingId: String? = null): RouterProfile {
+        val id = existingId ?: UUID.randomUUID().toString()
+        val p = RouterProfile(
+            id = id, label = label.ifBlank { "Router" }, adapterId = kind.name, host = host, username = username,
+            encPassword = if (remember && !password.isNullOrEmpty()) SecretBox.encrypt(password) else null,
+            ssidHint = link.ssid, gatewayHint = link.gateway
+        )
+        store.updateRouters { list -> list.filterNot { it.id == id } + p }
+        setActive(id)
+        return p
+    }
+
+    fun deleteProfile(id: String) {
+        store.updateRouters { l -> l.filterNot { it.id == id } }
+        store.removeSnapshots(id)
+        if (adapterFor == id) { adapter = null; adapterFor = null }
+    }
+
+    fun savedPassword(p: RouterProfile): String? = SecretBox.decrypt(p.encPassword)
+
+    fun current(): RouterAdapter? = adapter?.takeIf { adapterFor == active()?.id }
+
+    fun adapterFor(p: RouterProfile): RouterAdapter {
+        val existing = adapter
+        if (existing != null && adapterFor == p.id) return existing
+        val kind = try { RouterKind.valueOf(p.adapterId) } catch (e: Exception) { RouterKind.GENERIC }
+        val a = RouterDetector.create(kind, p.host, store.settings.value.experimentalWrites)
+        adapter = a; adapterFor = p.id
+        return a
+    }
+
+    /** Recreate the adapter, e.g. after the experimental-writes switch changed. */
+    fun reset() { adapter = null; adapterFor = null }
+
+    suspend fun login(p: RouterProfile, password: String?): RouterAdapter = mutex.withLock {
+        val a = adapterFor(p)
+        val pass = password ?: savedPassword(p) ?: throw RouterException(FailReason.WRONG_PASSWORD, "no password")
+        a.login(p.username, pass)
+        a
+    }
+
+    /** Make sure we are logged in (using the saved password). Used by background jobs. */
+    suspend fun ensureLoggedIn(): RouterAdapter? {
+        val p = active() ?: return null
+        val a = adapterFor(p)
+        if (a.loggedIn) return a
+        val pass = savedPassword(p) ?: return null
+        return try { login(p, pass) } catch (e: RouterException) { null }
+    }
+
+    suspend fun useBrowserSession(p: RouterProfile): Boolean {
+        val a = adapterFor(p)
+        return a is ZteH188aAdapter && a.useBrowserSession()
+    }
+
+    /** Keep the very first Wi-Fi settings so the user can go back to them later. */
+    fun snapshotBeforeChange(p: RouterProfile, cfg: WifiConfig) {
+        if (store.snapshots.value.any { it.routerId == p.id && it.networkId == cfg.id }) return
+        store.addSnapshot(WifiSnapshot(p.id, System.currentTimeMillis(), cfg.id, cfg.ssid, cfg.password?.let { SecretBox.encrypt(it) }, cfg.hidden))
+    }
+
+    fun snapshots(p: RouterProfile) = store.snapshots.value.filter { it.routerId == p.id }
+
+    // ---------- guest network with a password that expires ----------
+
+    fun newGuestPassword(): String = PasswordCheck.generate(12)
+
+    fun startGuest(p: RouterProfile, cfg: WifiConfig, password: String, hours: Int) {
+        val now = System.currentTimeMillis()
+        store.setGuest(GuestSession(p.id, cfg.id, cfg.ssid, SecretBox.encrypt(password), now, now + hours * 3_600_000L))
+    }
+
+    /** Called by the background job when the guest time is over. Returns true if the router was changed. */
+    suspend fun expireGuest(): Boolean {
+        val g = store.guest.value ?: return false
+        if (g.closed || System.currentTimeMillis() < g.expiresAt) return false
+        val a = ensureLoggedIn()
+        val ok = if (a != null && Capability.GUEST in a.capabilities) {
+            try {
+                a.setWifi(g.wifiId, null, PasswordCheck.generate(16), null, null, false)
+                true
+            } catch (e: Exception) { false }
+        } else false
+        store.setGuest(g.copy(closed = ok))
+        return ok
+    }
+}

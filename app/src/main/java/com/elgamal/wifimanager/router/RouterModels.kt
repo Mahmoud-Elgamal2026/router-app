@@ -1,0 +1,113 @@
+package com.elgamal.wifimanager.router
+
+enum class Capability {
+    DEVICES, WIFI_READ, WIFI_WRITE, GUEST, BLOCK, PAUSE, QOS, DEVICE_USAGE,
+    WAN_INFO, REBOOT, FACTORY_RESET, CHANNEL_WRITE, FIRMWARE_INFO, PAGE_ASSISTANT
+}
+
+enum class Conn { WIFI_24, WIFI_5, WIFI, LAN, UNKNOWN }
+
+data class RouterDevice(
+    val mac: String,
+    val ip: String?,
+    val name: String?,
+    val conn: Conn = Conn.UNKNOWN,
+    val active: Boolean = true,
+    val rxBytes: Long? = null,
+    val txBytes: Long? = null,
+    val blocked: Boolean? = null,
+    val ssid: String? = null
+)
+
+data class WifiConfig(
+    val id: String,
+    val band: String,
+    val ssid: String,
+    val password: String?,
+    val hidden: Boolean?,
+    val channel: Int?,
+    val security: String?,
+    val enabled: Boolean?,
+    val isGuest: Boolean = false
+)
+
+data class WanInfo(val ip: String?, val status: String?, val type: String?, val uptimeSec: Long?, val dns: String?, val rxBytes: Long? = null, val txBytes: Long? = null)
+
+data class RouterInfo(val model: String?, val firmware: String?, val hardware: String?)
+
+enum class FailReason { WRONG_PASSWORD, LOCKED, OTHER_USER, UNREACHABLE, UNKNOWN_FIRMWARE, SESSION_EXPIRED, NOT_SUPPORTED, HTTP_ERROR, CANCELLED }
+
+class RouterException(val reason: FailReason, val detail: String? = null, val lockSeconds: Int? = null) :
+    Exception("$reason${detail?.let { ": $it" } ?: ""}")
+
+/** Every step of a login or request, so the user can copy a clear report when something fails. */
+class AttemptLog {
+    data class Entry(val time: Long, val step: String, val ok: Boolean, val detail: String?)
+
+    private val list = ArrayList<Entry>()
+    val entries: List<Entry> get() = synchronized(list) { list.toList() }
+
+    fun add(step: String, ok: Boolean, detail: String? = null) {
+        synchronized(list) {
+            list.add(Entry(System.currentTimeMillis(), step, ok, detail?.let { Redactor.redactText(it).take(300) }))
+            if (list.size > 300) list.removeAt(0)
+        }
+    }
+
+    fun clear() = synchronized(list) { list.clear() }
+
+    fun report(header: String): String {
+        val f = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+        return buildString {
+            appendLine(header)
+            entries.forEach { e -> appendLine("${f.format(java.util.Date(e.time))} ${if (e.ok) "OK " else "ERR"} ${e.step}${e.detail?.let { " | $it" } ?: ""}") }
+        }
+    }
+}
+
+/** Common interface for every router family. Anything not overridden reports NOT_SUPPORTED. */
+interface RouterAdapter {
+    val kind: RouterKind
+    val capabilities: Set<Capability>
+    val log: AttemptLog
+    val loggedIn: Boolean
+
+    suspend fun login(username: String, password: String)
+    suspend fun logout() {}
+    suspend fun info(): RouterInfo = RouterInfo(null, null, null)
+    suspend fun devices(): List<RouterDevice> = unsupported()
+    suspend fun wifi(): List<WifiConfig> = unsupported()
+    suspend fun setWifi(id: String, ssid: String?, password: String?, hidden: Boolean?, channel: Int?, enabled: Boolean? = null): Unit = unsupported()
+    suspend fun setBlocked(mac: String, name: String?, blocked: Boolean): Unit = unsupported()
+    suspend fun setPriority(mac: String, high: Boolean): Unit = unsupported()
+    suspend fun wan(): WanInfo = unsupported()
+    suspend fun reboot(): Unit = unsupported()
+    suspend fun factoryReset(): Unit = unsupported()
+    /** Raw pages for the diagnostic export. Redacted by the caller before saving. */
+    suspend fun dumpPages(): Map<String, String> = emptyMap()
+}
+
+fun unsupported(): Nothing = throw RouterException(FailReason.NOT_SUPPORTED)
+
+enum class RouterKind { ZTE_H188A, ZTE_GENERIC, TR064, OPENWRT, GENERIC }
+
+/** Removes passwords, keys, tokens and cookies from text before it is shown, logged or exported. */
+object Redactor {
+    private val keyWords = listOf(
+        "password", "passwd", "pass", "pwd", "psk", "keypassphrase", "presharedkey", "wepkey", "key",
+        "token", "sessiontoken", "_sessiontoken", "cookie", "secret", "pin", "wpakey", "authkey", "x_xsrf_token"
+    )
+    private val xmlPara = Regex("(<ParaName>([^<]*)</ParaName>\\s*<ParaValue>)([^<]*)(</ParaValue>)", RegexOption.IGNORE_CASE)
+    private val kv = Regex("(?i)([\"']?([A-Za-z_]*(?:pass|psk|key|token|secret|cookie|pin)[A-Za-z_0-9]*)[\"']?\\s*[:=]\\s*[\"']?)([^\"'&,;<>\\s}]+)")
+    private val inputVal = Regex("(?i)(<input[^>]*type=[\"']?password[^>]*value=[\"'])([^\"']*)")
+
+    fun redactText(s: String): String {
+        var out = xmlPara.replace(s) { m ->
+            val name = m.groupValues[2].lowercase()
+            if (keyWords.any { name.contains(it) }) m.groupValues[1] + "***" + m.groupValues[4] else m.value
+        }
+        out = kv.replace(out) { m -> m.groupValues[1] + "***" }
+        out = inputVal.replace(out) { m -> m.groupValues[1] + "***" }
+        return out
+    }
+}
