@@ -488,6 +488,12 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
             Text(details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (e is WebLogin.Outcome.Cert) PrimaryButton(t("أثق في الراوتر ده", "Trust this router")) {
                 com.elgamal.wifimanager.router.CertPins.trust(e.host, e.fingerprint)
+                // This router lives on https: talk to it there directly, so changes aren't lost in an http-to-https hop.
+                runCatching {
+                    val cur = vm.wa.routers.active() ?: p
+                    if (!cur.host.startsWith("https://"))
+                        vm.wa.routers.saveProfile(cur.label, RouterKind.valueOf(cur.adapterId), "https://" + e.host, cur.username, saved, saved != null, link, cur.id)
+                }
                 vm.wa.routers.reset()
                 webError = null
                 signInNow()
