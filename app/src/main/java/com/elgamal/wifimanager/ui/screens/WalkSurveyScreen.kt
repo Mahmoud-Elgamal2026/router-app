@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -39,24 +41,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.elgamal.wifimanager.core.Direction
+import com.elgamal.wifimanager.core.FloorPlan
+import com.elgamal.wifimanager.core.FloorPlanner
 import com.elgamal.wifimanager.core.SignalSource
 import com.elgamal.wifimanager.core.Strength
 import com.elgamal.wifimanager.core.WalkAnalysis
-import com.elgamal.wifimanager.core.WalkCell
 import com.elgamal.wifimanager.core.WalkSample
+import com.elgamal.wifimanager.core.WalkRoom
 import com.elgamal.wifimanager.core.WalkSpot
 import com.elgamal.wifimanager.net.WalkTracker
 import com.elgamal.wifimanager.ui.AppCard
@@ -132,7 +141,10 @@ fun WalkSurveyScreen(vm: MainViewModel, back: () -> Unit) {
 
     val samples = st.samples
     val sources = remember(samples.size) { WalkAnalysis.sources(samples) }
-    val cells = remember(samples.size) { WalkAnalysis.cells(samples) }
+    val plan = remember(samples.size) { FloorPlanner.plan(samples) }
+    val roomNames = remember { RoomNames(ctx) }
+    var roomVersion by remember { mutableIntStateOf(0) }
+    var renamingRoom by remember { mutableStateOf<WalkRoom?>(null) }
 
     SubScreen(t("أحسن مكان للراوتر", "Best router spot"), back) {
         if (!st.running && samples.isEmpty()) {
@@ -153,7 +165,8 @@ fun WalkSurveyScreen(vm: MainViewModel, back: () -> Unit) {
 
         if (st.running) LiveCard(st.rssi, sources.firstOrNull { it.key == st.sourceKey }, names, namesVersion, st.steps, st.notOnWifi)
 
-        WalkMap(cells, samples.map { it.x to it.y }, sources, if (st.running) Triple(st.x, st.y, st.heading) else null)
+        WalkMap(plan, samples, sources, if (st.running) Triple(st.x, st.y, st.heading) else null,
+            names, namesVersion, roomNames, roomVersion, if (st.running) null else { r -> renamingRoom = r })
         Legend()
 
         if (st.running) {
@@ -167,6 +180,17 @@ fun WalkSurveyScreen(vm: MainViewModel, back: () -> Unit) {
             return@SubScreen
         }
 
+        if (plan.rooms.isNotEmpty()) {
+            SectionTitle(t("الأوض", "Rooms"))
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                plan.rooms.forEach { r ->
+                    AssistChip(onClick = { renamingRoom = r }, label = { Text(roomName(r, roomNames, roomVersion) + " · " + strengthWord(r.strength) + " ✎") },
+                        leadingIcon = { Box(Modifier.size(10.dp).background(strengthColor(r.strength), CircleShape)) })
+                }
+            }
+            Text(t("اضغط على أي أوضة في الرسمة أو هنا عشان تسمّيها (مثلاً: الصالة، أوضة النوم).", "Tap a room on the drawing or here to name it (for example: living room, bedroom)."),
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (sources.isNotEmpty()) {
             SectionTitle(t("مصادر الإشارة", "Signal sources"))
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -177,8 +201,17 @@ fun WalkSurveyScreen(vm: MainViewModel, back: () -> Unit) {
         }
         Verdict(samples, sources, names, namesVersion, st.scans)
         Row(Modifier.padding(16.dp)) {
-            PrimaryButton(t("امسح تاني", "Scan again"), Modifier.weight(1f)) { start() }
+            PrimaryButton(t("امسح تاني", "Scan again"), Modifier.weight(1f)) { roomNames.clear(); roomVersion++; start() }
         }
+    }
+
+    renamingRoom?.let { r ->
+        var text by remember(r.index) { mutableStateOf(roomNames.get(r.index) ?: "") }
+        AlertDialog(onDismissRequest = { renamingRoom = null },
+            title = { Text(t("سمّي ${roomName(r, roomNames, roomVersion)}", "Name ${roomName(r, roomNames, roomVersion)}")) },
+            text = { OutlinedTextField(text, { text = it }, singleLine = true, label = { Text(t("مثلاً: الصالة", "e.g. Living room")) }) },
+            confirmButton = { Button(onClick = { roomNames.set(r.index, text); roomVersion++; renamingRoom = null }) { Text(t("حفظ", "Save")) } },
+            dismissButton = { TextButton(onClick = { renamingRoom = null }) { Text(t("إلغاء", "Cancel")) } })
     }
 
     renaming?.let { s ->
@@ -217,60 +250,135 @@ private fun Legend() {
     Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         listOf(Strength.STRONG to t("قوية", "Strong"), Strength.MEDIUM to t("متوسطة", "Medium"), Strength.WEAK to t("ضعيفة", "Weak")).forEach { (s, l) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(12.dp).background(strengthColor(s)))
+                Box(Modifier.size(12.dp).background(strengthColor(s), RoundedCornerShape(3.dp)))
                 Spacer(Modifier.width(4.dp))
                 Text(l, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Text(t("المربع ≈ متر · ↑ قدّام", "Square ≈ 1 m · ↑ ahead"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(t("↑ الاتجاه اللي بدأت باصص له", "↑ the way you faced at start"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
+/** Nicknames for the rooms of the last scan, by room number. */
+private class RoomNames(ctx: Context) {
+    private val p = ctx.getSharedPreferences("walk_rooms", Context.MODE_PRIVATE)
+    fun get(index: Int): String? = p.getString(index.toString(), null)?.ifBlank { null }
+    fun set(index: Int, name: String) { p.edit().putString(index.toString(), name.trim()).apply() }
+    fun clear() { p.edit().clear().apply() }
+}
+
 @Composable
-private fun WalkMap(cells: List<WalkCell>, path: List<Pair<Double, Double>>, sources: List<SignalSource>, me: Triple<Double, Double, Double>?) {
-    val m = WalkAnalysis.CELL_M
+private fun roomName(r: WalkRoom, names: RoomNames, version: Int): String =
+    (if (version >= 0) names.get(r.index) else null) ?: t("أوضة ${arNum(r.index)}", "Room ${r.index}")
+
+@Composable
+private fun strengthWord(s: Strength) = when (s) { Strength.STRONG -> t("قوية", "strong"); Strength.MEDIUM -> t("متوسطة", "medium"); Strength.WEAK -> t("ضعيفة", "weak") }
+
+/** Map transform: meters ↔ canvas pixels, ahead = up. */
+private class MapFrame(val minX: Double, val maxY: Double, val scale: Float, val ox: Float, val oy: Float) {
+    fun px(x: Double) = ox + ((x - minX) * scale).toFloat()
+    fun py(y: Double) = oy + ((maxY - y) * scale).toFloat()
+    fun mx(px: Float) = minX + (px - ox) / scale
+    fun my(py: Float) = maxY - (py - oy) / scale
+}
+
+@Composable
+private fun WalkMap(
+    plan: FloorPlan, samples: List<WalkSample>, sources: List<SignalSource>, me: Triple<Double, Double, Double>?,
+    names: WalkNames, namesVersion: Int, roomNames: RoomNames, roomVersion: Int, onRoomTap: ((WalkRoom) -> Unit)?
+) {
     var minX = -2.0; var maxX = 2.0; var minY = -2.0; var maxY = 2.0
-    cells.forEach { c -> minX = min(minX, c.cx * m); maxX = max(maxX, (c.cx + 1) * m); minY = min(minY, c.cy * m); maxY = max(maxY, (c.cy + 1) * m) }
-    me?.let { minX = min(minX, it.first - 1); maxX = max(maxX, it.first + 1); minY = min(minY, it.second - 1); maxY = max(maxY, it.second + 1) }
+    plan.rooms.forEach { r -> minX = min(minX, r.minX - 0.5); maxX = max(maxX, r.maxX + 0.5); minY = min(minY, r.minY - 0.5); maxY = max(maxY, r.maxY + 0.5) }
+    samples.forEach { s -> minX = min(minX, s.x - 1); maxX = max(maxX, s.x + 1); minY = min(minY, s.y - 1); maxY = max(maxY, s.y + 1) }
+    me?.let { minX = min(minX, it.first - 1.5); maxX = max(maxX, it.first + 1.5); minY = min(minY, it.second - 1.5); maxY = max(maxY, it.second + 1.5) }
     val w = maxX - minX
     val h = maxY - minY
     val aspect = (w / h).toFloat().coerceIn(0.6f, 1.8f)
-    val outline = MaterialTheme.colorScheme.outline
-    val primary = MaterialTheme.colorScheme.primary
-    val onSurface = MaterialTheme.colorScheme.onSurface
-    val routerLabel = t("ر", "R")
+    val wall = MaterialTheme.colorScheme.onSurface
+    val surface = MaterialTheme.colorScheme.surface
+    val meColor = Color(0xFF1E88E5)
+    val labels = plan.rooms.associate { it.index to (roomName(it, roomNames, roomVersion) to strengthWord(it.strength)) }
+    val srcLabels = sources.associate { it.key to (if (it.isRouter) t("الراوتر", "Router") else (if (namesVersion >= 0) names.get(it.key) else null) ?: t("أكسس ${arNum(it.index)}", "AP ${it.index}")) }
+    val youLabel = t("إنت", "You")
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    fun frame(sz: IntSize): MapFrame {
+        val scale = min(sz.width / w, sz.height / h).toFloat()
+        return MapFrame(minX, maxY, scale, (sz.width - w.toFloat() * scale) / 2, (sz.height - h.toFloat() * scale) / 2)
+    }
     AppCard {
-        Canvas(Modifier.fillMaxWidth().aspectRatio(aspect)) {
-            val scale = min(size.width / w, size.height / h).toFloat()
-            val ox = (size.width - w.toFloat() * scale) / 2
-            val oy = (size.height - h.toFloat() * scale) / 2
-            fun px(x: Double) = ox + ((x - minX) * scale).toFloat()
-            fun py(y: Double) = oy + ((maxY - y) * scale).toFloat() // ahead = up
-            val cell = (m * scale).toFloat()
-            cells.forEach { c ->
-                drawRect(strengthColor(c.strength).copy(alpha = 0.75f), Offset(px(c.cx * m) + 1, py((c.cy + 1) * m) + 1), Size(cell - 2, cell - 2))
+        Canvas(
+            Modifier.fillMaxWidth().aspectRatio(aspect).onSizeChanged { canvasSize = it }
+                .then(if (onRoomTap != null) Modifier.pointerInput(plan) {
+                    detectTapGestures { o ->
+                        val f = frame(canvasSize)
+                        val x = f.mx(o.x); val y = f.my(o.y)
+                        plan.rooms.filter { it.contains(x, y) }.minByOrNull { (it.maxX - it.minX) * (it.maxY - it.minY) }?.let(onRoomTap)
+                    }
+                } else Modifier)
+        ) {
+            val f = frame(IntSize(size.width.toInt(), size.height.toInt()))
+            val m = f.scale
+            // corridors: the walked path, wide and coloured by the signal at each point
+            samples.zipWithNext { a, b ->
+                val r = b.rssi ?: a.rssi ?: -92
+                drawLine(strengthColor(WalkAnalysis.strength(r)).copy(alpha = 0.35f), Offset(f.px(a.x), f.py(a.y)), Offset(f.px(b.x), f.py(b.y)),
+                    strokeWidth = max(0.9f * m, 10f), cap = StrokeCap.Round)
             }
-            if (path.size > 1) {
+            // rooms
+            val corner = CornerRadius(0.5f * m, 0.5f * m)
+            plan.rooms.forEach { r ->
+                val tl = Offset(f.px(r.minX), f.py(r.maxY))
+                val sz = Size(((r.maxX - r.minX) * m).toFloat(), ((r.maxY - r.minY) * m).toFloat())
+                drawRoundRect(strengthColor(r.strength).copy(alpha = 0.45f), tl, sz, corner)
+                drawRoundRect(wall.copy(alpha = 0.75f), tl, sz, corner, style = Stroke(width = 3.dp.toPx()))
+            }
+            // thin line of the exact path on top
+            if (samples.size > 1) {
                 val p = Path()
-                path.forEachIndexed { i, (x, y) -> if (i == 0) p.moveTo(px(x), py(y)) else p.lineTo(px(x), py(y)) }
-                drawPath(p, outline.copy(alpha = 0.8f), style = Stroke(width = 3f))
+                samples.forEachIndexed { i, s -> if (i == 0) p.moveTo(f.px(s.x), f.py(s.y)) else p.lineTo(f.px(s.x), f.py(s.y)) }
+                drawPath(p, wall.copy(alpha = 0.25f), style = Stroke(width = 1.5.dp.toPx()))
             }
-            val paint = android.graphics.Paint().apply {
-                color = Color.White.toArgb(); textSize = 13.sp.toPx(); textAlign = android.graphics.Paint.Align.CENTER; isFakeBoldText = true
+            val nc = drawContext.canvas.nativeCanvas
+            val title = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = wall.toArgb(); textSize = 14.sp.toPx(); textAlign = android.graphics.Paint.Align.CENTER; isFakeBoldText = true
             }
+            val sub = android.graphics.Paint(title).apply { isFakeBoldText = false; textSize = 12.sp.toPx() }
+            plan.rooms.forEach { r ->
+                val (name, word) = labels[r.index] ?: return@forEach
+                val cx = f.px(r.cx); val cy = f.py(r.cy)
+                nc.drawText(name, cx, cy - 2.sp.toPx(), title)
+                nc.drawText(word, cx, cy + 13.sp.toPx(), sub)
+            }
+            // router and access points where they are
+            val iconText = android.graphics.Paint(title).apply { color = Color.White.toArgb(); textSize = 12.sp.toPx() }
+            val tag = android.graphics.Paint(sub).apply { isFakeBoldText = true; textSize = 11.sp.toPx() }
             sources.forEach { s ->
-                val c = Offset(px(s.x), py(s.y))
-                drawCircle(if (s.isRouter) Color(0xFF6C4DF6) else Color(0xFF1E88E5), 12.dp.toPx(), c)
-                drawCircle(Color.White, 12.dp.toPx(), c, style = Stroke(2f))
-                drawContext.canvas.nativeCanvas.drawText(if (s.isRouter) routerLabel else arNum(s.index), c.x, c.y + 5.sp.toPx(), paint)
+                val c = Offset(f.px(s.x), f.py(s.y))
+                val r = 13.dp.toPx()
+                drawCircle(surface, r + 3.dp.toPx(), c)
+                drawCircle(if (s.isRouter) Color(0xFF6C4DF6) else Color(0xFF00897B), r, c)
+                nc.drawText(if (s.isRouter) "📶" else arNum(s.index), c.x, c.y + 4.sp.toPx(), iconText)
+                val label = srcLabels[s.key] ?: ""
+                val tw = tag.measureText(label)
+                drawRoundRect(surface.copy(alpha = 0.9f), Offset(c.x - tw / 2 - 4.dp.toPx(), c.y + r + 2.dp.toPx()), Size(tw + 8.dp.toPx(), 15.sp.toPx()), CornerRadius(4.dp.toPx()))
+                nc.drawText(label, c.x, c.y + r + 2.dp.toPx() + 11.sp.toPx(), tag)
             }
+            // you
             me?.let { (x, y, hd) ->
-                val c = Offset(px(x), py(y))
-                drawCircle(primary, 8.dp.toPx(), c)
-                drawCircle(Color.White, 8.dp.toPx(), c, style = Stroke(3f))
-                drawLine(onSurface, c, Offset(c.x + (sin(hd) * 22.dp.toPx()).toFloat(), c.y - (cos(hd) * 22.dp.toPx()).toFloat()), strokeWidth = 4f)
+                val c = Offset(f.px(x), f.py(y))
+                drawCircle(meColor.copy(alpha = 0.2f), 18.dp.toPx(), c)
+                drawLine(meColor, c, Offset(c.x + (sin(hd) * 24.dp.toPx()).toFloat(), c.y - (cos(hd) * 24.dp.toPx()).toFloat()), strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(meColor, 9.dp.toPx(), c)
+                drawCircle(Color.White, 9.dp.toPx(), c, style = Stroke(3f))
+                nc.drawText(youLabel, c.x, c.y - 14.dp.toPx(), android.graphics.Paint(tag).apply { color = meColor.toArgb() })
             }
         }
+        Spacer(Modifier.height(4.dp))
+        Text(t("الرسمة تقريبية: الأوض متقدّرة من مشيك، الأماكن اللي لفّيت فيها أو وقفت فيها بتبقى أوضة، والمشي بينها طرقة. اللون = قوة الإشارة اللي قستها هناك.",
+            "The drawing is approximate: rooms are worked out from your walk. Where you turned around or stopped becomes a room, the walk between them a corridor. Colour = the signal measured there."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (me != null) Text(t("النقطة الزرقا «إنت» هي مكانك دلوقتي، والخط اللي طالع منها هو الاتجاه اللي إنت باصص له.", "The blue «You» dot is where you are now; its line points the way you face."),
+            style = MaterialTheme.typography.bodySmall, color = meColor)
     }
 }
 

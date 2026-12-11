@@ -85,3 +85,46 @@ class WalkAnalysisTest {
 
     private fun <T> assertNotNullAndGet(v: T?): T { assertNotNull(v); return v!! }
 }
+
+class FloorPlannerTest {
+    private fun walk(vararg pts: Pair<Double, Double>, rssi: Int = -60): List<WalkSample> {
+        val out = ArrayList<WalkSample>()
+        var t = 0L
+        for (i in 0 until pts.size - 1) {
+            val (ax, ay) = pts[i]; val (bx, by) = pts[i + 1]
+            val n = (kotlin.math.hypot(bx - ax, by - ay) / 0.7).toInt().coerceAtLeast(1)
+            for (k in 0 until n) { val f = k.toDouble() / n; out.add(WalkSample(ax + (bx - ax) * f, ay + (by - ay) * f, t++ * 500, rssi, "r")) }
+        }
+        out.add(WalkSample(pts.last().first, pts.last().second, t * 500, rssi, "r"))
+        return out
+    }
+
+    @org.junit.Test fun twoRoomsJoinedByCorridor() {
+        // loop around room A near the start, walk 7 m down a corridor, loop around room B, walk back
+        val a = walk(0.0 to 0.0, 2.0 to 0.0, 2.0 to 2.0, 0.0 to 2.0, 0.0 to 0.0, 1.5 to 1.0)
+        val corridor = walk(1.5 to 1.0, 1.5 to 8.0)
+        val b = walk(1.5 to 8.0, 3.0 to 8.0, 3.0 to 10.0, 0.5 to 10.0, 0.5 to 8.5, 2.0 to 9.0)
+        val back = walk(2.0 to 9.0, 1.5 to 1.0)
+        val plan = FloorPlanner.plan(a + corridor + b + back)
+        org.junit.Assert.assertEquals(2, plan.rooms.size)
+        val first = plan.rooms.first { it.index == 1 }
+        org.junit.Assert.assertTrue(first.contains(0.0, 0.0))
+        org.junit.Assert.assertTrue(plan.rooms.first { it.index == 2 }.contains(2.0, 9.0))
+        org.junit.Assert.assertEquals(listOf(0 to 1), plan.links)
+    }
+
+    @org.junit.Test fun weakRoomIsWeak() {
+        val near = walk(0.0 to 0.0, 2.0 to 0.0, 2.0 to 2.0, 0.0 to 2.0, 0.0 to 0.0, rssi = -55)
+        val far = walk(0.0 to 0.0, 0.0 to 9.0, 2.0 to 9.0, 2.0 to 11.0, 0.0 to 11.0, 0.0 to 9.0, rssi = -82)
+        val plan = FloorPlanner.plan(near + far)
+        val farRoom = plan.rooms.first { it.contains(1.0, 10.0) }
+        org.junit.Assert.assertEquals(Strength.WEAK, farRoom.strength)
+        org.junit.Assert.assertEquals(Strength.STRONG, plan.rooms.first { it.contains(1.0, 1.0) }.strength)
+    }
+
+    @org.junit.Test fun shortWalkStillGivesOneRoom() {
+        val plan = FloorPlanner.plan(walk(0.0 to 0.0, 1.0 to 0.0))
+        org.junit.Assert.assertEquals(1, plan.rooms.size)
+        org.junit.Assert.assertTrue(FloorPlanner.plan(emptyList()).rooms.isEmpty())
+    }
+}

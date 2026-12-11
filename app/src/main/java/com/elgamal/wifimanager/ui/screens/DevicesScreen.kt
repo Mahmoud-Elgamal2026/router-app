@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DevicesOther
@@ -126,13 +128,20 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
             Text(t("للأسماء الكاملة وعناوين الـ MAC والحظر: سجّل دخول للراوتر من تبويب «الراوتر». من غيره أندرويد بيخفي جزء من المعلومات.",
                 "For full names, MAC addresses and blocking, sign in to the router in the Router tab. Without it Android hides some details."), style = MaterialTheme.typography.bodySmall)
         }
-        list.forEach { d -> DeviceRow(d) { go("device/${d.key}") } }
+        var renaming by remember { mutableStateOf<Device?>(null) }
+        if (list.isNotEmpty()) Text(t("دوس على ✏️ جنب أي جهاز عشان تسمّيه باسم تعرفه (مثلاً: موبايل ماما). الاسم بيفضل حتى لو الـ IP اتغيّر.",
+            "Tap ✏️ next to any device to give it a name you know. The name stays even if the IP changes."),
+            Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        list.forEach { d -> DeviceRow(d, onRename = { renaming = d }) { go("device/${d.key}") } }
+        renaming?.let { d ->
+            RenameDeviceDialog(vm, d.key, d.customName ?: d.bestName ?: "", d.ip, d.mac) { renaming = null }
+        }
         Spacer(Modifier.height(20.dp))
     }
 }
 
 @Composable
-private fun DeviceRow(d: Device, onClick: () -> Unit) {
+private fun DeviceRow(d: Device, onRename: () -> Unit, onClick: () -> Unit) {
     AppCard(onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
@@ -144,8 +153,11 @@ private fun DeviceRow(d: Device, onClick: () -> Unit) {
                     d.isSelf -> t("الموبايل ده", "This phone")
                     else -> d.bestName ?: d.vendor ?: typeName(d.type)
                 }, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(listOfNotNull(d.ip, d.vendor?.takeIf { d.bestName != null }).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(listOfNotNull(d.ip, d.vendor?.takeIf { d.bestName != null || d.customName != null },
+                    d.bestName?.takeIf { d.customName != null && it != d.customName }).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
+            if (!d.isSelf) IconButton(onClick = onRename) { Icon(Icons.Filled.Edit, t("غيّر الاسم", "Rename"), tint = MaterialTheme.colorScheme.primary) }
             when {
                 d.isGateway -> Pill(t("الراوتر", "Router"), MaterialTheme.colorScheme.primary)
                 d.blocked -> Pill(t("محظور", "Blocked"), Danger)
@@ -184,7 +196,7 @@ fun DeviceDetailScreen(vm: MainViewModel, key: String, back: () -> Unit, go: (St
                     Text(name, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     Text(typeName(d?.type ?: DeviceType.UNKNOWN), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TextButton(onClick = { rename = true }) { Text(t("تسمية", "Rename")) }
+                FilledTonalButton(onClick = { rename = true }) { Icon(Icons.Filled.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(t("غيّر الاسم", "Rename")) }
             }
         }
         AppCard {
@@ -269,13 +281,7 @@ fun DeviceDetailScreen(vm: MainViewModel, key: String, back: () -> Unit, go: (St
         Spacer(Modifier.height(20.dp))
     }
 
-    if (rename) {
-        var v by remember { mutableStateOf(k?.customName ?: d?.bestName ?: "") }
-        AlertDialog(onDismissRequest = { rename = false }, title = { Text(t("اسم الجهاز", "Device name")) },
-            text = { OutlinedTextField(v, { v = it }, singleLine = true, label = { Text(t("مثلاً: تابلت يوسف", "e.g. Kids' tablet")) }) },
-            confirmButton = { Button(onClick = { vm.rename(key, v); rename = false }) { Text(t("حفظ", "Save")) } },
-            dismissButton = { TextButton(onClick = { rename = false }) { Text(t("إلغاء", "Cancel")) } })
-    }
+    if (rename) RenameDeviceDialog(vm, key, k?.customName ?: d?.bestName ?: "", d?.ip ?: k?.ip, mac) { rename = false }
     confirmBlock?.let { block ->
         ConfirmDialog(
             if (block) t("حظر $name", "Block $name") else t("إلغاء حظر $name", "Unblock $name"),
@@ -326,4 +332,28 @@ fun PauseRuleDialog(name: String, onDismiss: () -> Unit, onSave: (Int, Int, Set<
             Button(enabled = ok, onClick = { onSave(parse(start)!!, parse(end)!!, days) }) { Text(t("حفظ", "Save")) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(t("إلغاء", "Cancel")) } })
+}
+
+/** One rename dialog for every device list. The name is kept by MAC address, so it survives a new IP. */
+@Composable
+fun RenameDeviceDialog(vm: MainViewModel, key: String, current: String, ip: String?, mac: String?, onDone: () -> Unit) {
+    var v by remember(key) { mutableStateOf(current) }
+    AlertDialog(onDismissRequest = onDone, title = { Text(t("اسم الجهاز", "Device name")) },
+        text = {
+            Column {
+                OutlinedTextField(v, { v = it }, singleLine = true, label = { Text(t("مثلاً: موبايل ماما، تلفزيون الصالة", "e.g. Mum's phone, living-room TV")) })
+                Spacer(Modifier.height(6.dp))
+                Text(listOfNotNull(ip?.let { "IP $it" }, mac?.let { "MAC $it" }).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                if (key.startsWith("ip:")) Text(t("الاسم دلوقتي مربوط بالـ IP لأن عنوان الـ MAC مش ظاهر. سجّل دخول للراوتر مرة والاسم هيتنقل للـ MAC ويفضل ثابت.",
+                    "The name is tied to the IP for now because the MAC is hidden. Sign in to the router once and it moves to the MAC and stays."),
+                    style = MaterialTheme.typography.bodySmall, color = Warn)
+            }
+        },
+        confirmButton = { Button(onClick = { vm.rename(key, v.trim(), ip, mac); onDone() }) { Text(t("حفظ", "Save")) } },
+        dismissButton = {
+            Row {
+                if (current.isNotBlank()) TextButton(onClick = { vm.rename(key, null, ip, mac); onDone() }) { Text(t("امسح الاسم", "Clear")) }
+                TextButton(onClick = onDone) { Text(t("إلغاء", "Cancel")) }
+            }
+        })
 }

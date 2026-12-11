@@ -3,6 +3,8 @@ package com.elgamal.wifimanager.core
 import kotlin.math.atan2
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -248,5 +250,151 @@ object WalkAnalysis {
         while (d > Math.PI) d -= 2 * Math.PI
         while (d < -Math.PI) d += 2 * Math.PI
         return d
+    }
+}
+
+/** One room of the approximate floor plan, a rectangle in meters (same axes as [WalkSample]). */
+data class WalkRoom(
+    val index: Int,
+    val minX: Double, val minY: Double, val maxX: Double, val maxY: Double,
+    val rssi: Int,
+    val samples: Int
+) {
+    val strength get() = WalkAnalysis.strength(rssi)
+    val cx get() = (minX + maxX) / 2
+    val cy get() = (minY + maxY) / 2
+    fun contains(x: Double, y: Double, pad: Double = 0.0) = x >= minX - pad && x <= maxX + pad && y >= minY - pad && y <= maxY + pad
+}
+
+/** Rooms plus which rooms the walk went between (indexes into [rooms]). */
+data class FloorPlan(val rooms: List<WalkRoom>, val links: List<Pair<Int, Int>>)
+
+/**
+ * Builds an approximate floor plan from the walked path alone: places where the
+ * person lingered or turned around become rooms, the stretches between them are corridors.
+ */
+object FloorPlanner {
+    private const val STEP_M = 0.5        // path is resampled at this spacing
+    private const val JOIN_M = 2.2        // a point joins a cluster whose centre is this close
+    private const val MIN_POINTS = 6      // ≈3 m of walking inside one spot makes it a room
+    private const val PAD_M = 0.6
+    private const val MIN_SIDE_M = 2.0
+    private const val LINGER_POINTS = 11  // ≈5.5 m walked per visit
+    private const val ROOM_WIDTH_M = 0.45 // spread across the walking direction (standard deviation)
+
+    private class Pt(val x: Double, val y: Double, val rssi: Int?)
+    private class Cluster { val pts = ArrayList<Pt>(); var sx = 0.0; var sy = 0.0
+        fun add(p: Pt) { pts.add(p); sx += p.x; sy += p.y }
+        val cx get() = sx / pts.size
+        val cy get() = sy / pts.size
+    }
+
+    private fun resample(samples: List<WalkSample>): List<Pt> {
+        if (samples.isEmpty()) return emptyList()
+        val out = ArrayList<Pt>()
+        var last = samples.first()
+        out.add(Pt(last.x, last.y, last.rssi))
+        var carry = 0.0
+        var still = 0
+        for (s in samples.drop(1)) {
+            val d = hypot(s.x - last.x, s.y - last.y)
+            if (d < 0.05) {
+                // standing still while readings keep coming counts as lingering, too
+                if (++still % 3 == 0) out.add(Pt(last.x, last.y, s.rssi ?: last.rssi))
+                continue
+            }
+            var t = STEP_M - carry
+            while (t <= d) {
+                val f = t / d
+                out.add(Pt(last.x + (s.x - last.x) * f, last.y + (s.y - last.y) * f, s.rssi ?: last.rssi))
+                t += STEP_M
+            }
+            carry = d - (t - STEP_M)
+            last = s
+        }
+        return out
+    }
+
+    /** Standard deviation along the narrow axis of the points (0 for a straight line). */
+    private fun minorSpread(pts: List<Pt>): Double {
+        val mx = pts.sumOf { it.x } / pts.size
+        val my = pts.sumOf { it.y } / pts.size
+        var sxx = 0.0; var syy = 0.0; var sxy = 0.0
+        pts.forEach { val dx = it.x - mx; val dy = it.y - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy }
+        sxx /= pts.size; syy /= pts.size; sxy /= pts.size
+        val tr = sxx + syy
+        val det = sxx * syy - sxy * sxy
+        val minor = tr / 2 - kotlin.math.sqrt(max(0.0, tr * tr / 4 - det))
+        return kotlin.math.sqrt(max(0.0, minor))
+    }
+
+    private fun overlapShare(a: WalkRoom, b: WalkRoom): Double {
+        val w = min(a.maxX, b.maxX) - max(a.minX, b.minX)
+        val h = min(a.maxY, b.maxY) - max(a.minY, b.minY)
+        if (w <= 0 || h <= 0) return 0.0
+        val smaller = min((a.maxX - a.minX) * (a.maxY - a.minY), (b.maxX - b.minX) * (b.maxY - b.minY))
+        return w * h / smaller
+    }
+
+    private fun roomOf(pts: List<Pt>, index: Int): WalkRoom {
+        var x0 = pts.minOf { it.x } - PAD_M; var x1 = pts.maxOf { it.x } + PAD_M
+        var y0 = pts.minOf { it.y } - PAD_M; var y1 = pts.maxOf { it.y } + PAD_M
+        if (x1 - x0 < MIN_SIDE_M) { val c = (x0 + x1) / 2; x0 = c - MIN_SIDE_M / 2; x1 = c + MIN_SIDE_M / 2 }
+        if (y1 - y0 < MIN_SIDE_M) { val c = (y0 + y1) / 2; y0 = c - MIN_SIDE_M / 2; y1 = c + MIN_SIDE_M / 2 }
+        val r = pts.mapNotNull { it.rssi }
+        return WalkRoom(index, x0, y0, x1, y1, if (r.isEmpty()) -92 else r.average().roundToInt(), pts.size)
+    }
+
+    fun plan(samples: List<WalkSample>): FloorPlan {
+        val pts = resample(samples)
+        if (pts.isEmpty()) return FloorPlan(emptyList(), emptyList())
+        val clusters = ArrayList<Cluster>()
+        val member = IntArray(pts.size)
+        pts.forEachIndexed { i, p ->
+            val near = clusters.indices.minByOrNull { hypot(clusters[it].cx - p.x, clusters[it].cy - p.y) }
+            member[i] = if (near != null && hypot(clusters[near].cx - p.x, clusters[near].cy - p.y) <= JOIN_M) near
+            else { clusters.add(Cluster()); clusters.size - 1 }
+            clusters[member[i]].add(p)
+        }
+        // how many separate times the walk passed through each cluster
+        val passes = IntArray(clusters.size)
+        member.forEachIndexed { i, c -> if (i == 0 || member[i - 1] != c) passes[c]++ }
+        var rooms = clusters.indices.filter { i ->
+            val c = clusters[i]
+            // walking straight through (even several times, like a hallway) is a corridor;
+            // turning around or wandering inside is a room
+            c.pts.size >= MIN_POINTS && (c.pts.size.toDouble() / passes[i] >= LINGER_POINTS || minorSpread(c.pts) >= ROOM_WIDTH_M)
+        }.map { roomOf(clusters[it].pts, 0) }
+        // rooms that mostly cover each other are one room
+        var merged = true
+        while (merged) {
+            merged = false
+            loop@ for (i in rooms.indices) for (j in i + 1 until rooms.size) {
+                if (overlapShare(rooms[i], rooms[j]) > 0.5) {
+                    val a = rooms[i]; val b = rooms[j]
+                    val n = a.samples + b.samples
+                    val m = WalkRoom(0, min(a.minX, b.minX), min(a.minY, b.minY), max(a.maxX, b.maxX), max(a.maxY, b.maxY),
+                        ((a.rssi * a.samples + b.rssi * b.samples).toDouble() / n).roundToInt(), n)
+                    rooms = rooms.filterIndexed { k, _ -> k != i && k != j } + m
+                    merged = true
+                    break@loop
+                }
+            }
+        }
+        if (rooms.isEmpty()) rooms = listOf(roomOf(pts, 0))
+
+        // number rooms in the order the walk first entered them, and find which rooms the walk went between
+        val firstSeen = rooms.map { r -> pts.indexOfFirst { r.contains(it.x, it.y) }.let { if (it < 0) Int.MAX_VALUE else it } }
+        val order = rooms.indices.sortedBy { firstSeen[it] }
+        val numbered = order.mapIndexed { n, i -> rooms[i].copy(index = n + 1) }
+        val links = LinkedHashSet<Pair<Int, Int>>()
+        var prev = -1
+        for (p in pts) {
+            val r = numbered.indexOfFirst { it.contains(p.x, p.y) }
+            if (r < 0) continue
+            if (prev >= 0 && r != prev) links.add(min(prev, r) to max(prev, r))
+            prev = r
+        }
+        return FloorPlan(numbered, links.toList())
     }
 }

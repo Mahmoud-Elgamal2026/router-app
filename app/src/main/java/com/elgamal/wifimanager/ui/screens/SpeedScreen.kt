@@ -31,16 +31,33 @@ import com.elgamal.wifimanager.net.SpeedPhase
 import com.elgamal.wifimanager.ui.AppCard
 import com.elgamal.wifimanager.ui.Bars
 import com.elgamal.wifimanager.ui.ConfirmDialog
-import com.elgamal.wifimanager.ui.Gauge
 import com.elgamal.wifimanager.ui.MainViewModel
 import com.elgamal.wifimanager.ui.PrimaryButton
 import com.elgamal.wifimanager.ui.SecondaryButton
 import com.elgamal.wifimanager.ui.SectionTitle
-import com.elgamal.wifimanager.ui.StatTile
 import com.elgamal.wifimanager.ui.SubScreen
-import com.elgamal.wifimanager.ui.TileRow
 import com.elgamal.wifimanager.ui.t
 import com.elgamal.wifimanager.ui.theme.Danger
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
+import com.elgamal.wifimanager.core.SpeedGrade
+import com.elgamal.wifimanager.core.SpeedVerdict
+import com.elgamal.wifimanager.ui.Pill
+import com.elgamal.wifimanager.ui.theme.Good
+import com.elgamal.wifimanager.ui.theme.Warn
+import kotlin.math.cos
+import kotlin.math.sin
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -65,28 +82,29 @@ fun SpeedScreen(vm: MainViewModel) {
                 else -> 0.0
             }
             val label = when (cur?.phase) {
-                SpeedPhase.PING -> t("بنقيس البنج", "Measuring ping")
-                SpeedPhase.DOWNLOAD -> t("تحميل", "Download")
-                SpeedPhase.UPLOAD -> t("رفع", "Upload")
-                SpeedPhase.DONE -> t("التحميل", "Download")
-                null -> t("جاهز", "Ready")
+                SpeedPhase.PING -> t("بنقيس سرعة الاستجابة (البنج)...", "Measuring response time (ping)...")
+                SpeedPhase.DOWNLOAD -> t("بنقيس التحميل...", "Measuring download...")
+                SpeedPhase.UPLOAD -> t("بنقيس الرفع...", "Measuring upload...")
+                SpeedPhase.DONE -> t("سرعة التحميل", "Download speed")
+                null -> t("دوس «ابدأ القياس»", "Tap \"Start test\"")
             }
-            Gauge(value, maxOf(100.0, (history.maxOfOrNull { it.downMbps } ?: 0.0) * 1.2, value * 1.2), label, "Mbps")
-            if (running) LinearProgressIndicator(progress = { cur?.fraction ?: 0f }, modifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 6.dp))
+            SpeedNeedleGauge(value, label)
+            if (running) {
+                PhaseSteps(cur?.phase)
+                LinearProgressIndicator(progress = { cur?.fraction ?: 0f }, modifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 6.dp))
+            }
             Spacer(Modifier.height(8.dp))
-            if (running) SecondaryButton(t("وقف", "Stop")) { vm.cancelSpeedTest() }
-            else PrimaryButton(t("ابدأ اختبار السرعة", "Start speed test")) { vm.runSpeedTest() }
+            if (running) SecondaryButton(t("وقف القياس", "Stop test")) { vm.cancelSpeedTest() }
+            else PrimaryButton(if (cur?.phase == SpeedPhase.DONE) t("قيس تاني", "Test again") else t("ابدأ القياس", "Start test")) { vm.runSpeedTest() }
+            if (!running && cur == null) Text(t("القياس بياخد حوالي ٢٠ ثانية وبيستهلك حوالي ٥٠–٣٠٠ ميجا من الباقة حسب سرعتك.",
+                "The test takes about 20 seconds and uses roughly 50-300 MB depending on your speed."),
+                Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        err?.let { AppCard { Text(t("الاختبار ما كملش: $it", "The test didn't finish: $it"), color = Danger) } }
+        err?.let { AppCard { Text(t("القياس ما كملش: $it", "The test didn't finish: $it"), color = Danger) } }
         p?.let { r ->
-            TileRow {
-                StatTile(t("تحميل", "Download"), r.downMbps?.let { "%.1f".format(it) } ?: "—", "Mbps", Modifier.weight(1f))
-                StatTile(t("رفع", "Upload"), r.upMbps?.let { "%.1f".format(it) } ?: "—", "Mbps", Modifier.weight(1f))
-            }
-            TileRow {
-                StatTile(t("البنج", "Ping"), r.pingMs?.let { "%.0f".format(it) } ?: "—", "ms", Modifier.weight(1f))
-                StatTile(t("التذبذب", "Jitter"), r.jitterMs?.let { "%.0f".format(it) } ?: "—", "ms", Modifier.weight(1f))
-            }
+            r.downMbps?.let { v -> ResultCard(t("التحميل", "Download"), "%.1f".format(v), "Mbps", SpeedVerdict.download(v), downloadMeaning(SpeedVerdict.download(v), v)) }
+            r.upMbps?.let { v -> ResultCard(t("الرفع", "Upload"), "%.1f".format(v), "Mbps", SpeedVerdict.upload(v), uploadMeaning(SpeedVerdict.upload(v))) }
+            r.pingMs?.let { v -> ResultCard(t("البنج (سرعة الاستجابة)", "Ping (response time)"), "%.0f".format(v), "ms", SpeedVerdict.ping(v), pingMeaning(SpeedVerdict.ping(v))) }
             r.server?.let { Text(t("السيرفر: Cloudflare $it", "Server: Cloudflare $it"), Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall) }
         }
 
@@ -155,5 +173,115 @@ private fun HistoryRow(r: SpeedResult) {
             Text("${"%.0f".format(r.pingMs)} ms")
             Spacer(Modifier.width(4.dp))
         }
+    }
+}
+
+@Composable
+private fun gradeText(g: SpeedGrade) = when (g) {
+    SpeedGrade.EXCELLENT -> t("ممتاز", "Excellent")
+    SpeedGrade.GOOD -> t("كويس", "Good")
+    SpeedGrade.WEAK -> t("ضعيف", "Weak")
+}
+
+private fun gradeColor(g: SpeedGrade): Color = when (g) {
+    SpeedGrade.EXCELLENT -> Good
+    SpeedGrade.GOOD -> Warn
+    SpeedGrade.WEAK -> Danger
+}
+
+@Composable
+private fun downloadMeaning(g: SpeedGrade, mbps: Double) = when (g) {
+    SpeedGrade.EXCELLENT -> t("يكفي فيديو 4K على أكتر من جهاز في نفس الوقت.", "Enough for 4K video on several devices at once.")
+    SpeedGrade.GOOD -> t("يكفي فيديو 4K على جهاز واحد، أو HD على كذا جهاز.", "Enough for 4K on one device, or HD on several.")
+    SpeedGrade.WEAK -> if (mbps >= 5) t("يكفي فيديو HD على جهاز واحد، بس هيقطّع لو كذا حد بيتفرج.", "Enough for HD on one device; it stutters if several people watch.")
+        else t("يكفي تصفح وواتساب، والفيديو ممكن يقطّع.", "Enough for browsing and chat; video may stutter.")
+}
+
+@Composable
+private fun uploadMeaning(g: SpeedGrade) = when (g) {
+    SpeedGrade.EXCELLENT -> t("رفع الفيديوهات والبث المباشر سريع.", "Uploading videos and live streaming are fast.")
+    SpeedGrade.GOOD -> t("مكالمات الفيديو ورفع الصور تمام، والفيديوهات الكبيرة بتاخد شوية.", "Video calls and photos are fine; big videos take a while.")
+    SpeedGrade.WEAK -> t("رفع الفيديوهات هياخد وقت، ومكالمات الفيديو ممكن تتقطع.", "Uploading videos is slow and video calls may break up.")
+}
+
+@Composable
+private fun pingMeaning(g: SpeedGrade) = when (g) {
+    SpeedGrade.EXCELLENT -> t("الاستجابة سريعة، مناسب للألعاب أونلاين والمكالمات.", "Quick response; good for online games and calls.")
+    SpeedGrade.GOOD -> t("كويس للمكالمات، والألعاب السريعة ممكن تحس فيها بتأخير بسيط.", "Fine for calls; fast games may feel a little delay.")
+    SpeedGrade.WEAK -> t("هتحس بتأخير في الألعاب والمكالمات.", "You'll notice delay in games and calls.")
+}
+
+@Composable
+private fun ResultCard(title: String, value: String, unit: String, grade: SpeedGrade, meaning: String) {
+    AppCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(value, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                    Text(unit, Modifier.padding(bottom = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Pill(gradeText(grade), gradeColor(grade))
+        }
+        Text(meaning, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun PhaseSteps(phase: SpeedPhase?) {
+    val steps = listOf(SpeedPhase.PING to t("البنج", "Ping"), SpeedPhase.DOWNLOAD to t("التحميل", "Download"), SpeedPhase.UPLOAD to t("الرفع", "Upload"))
+    val idx = steps.indexOfFirst { it.first == phase }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        steps.forEachIndexed { i, (_, name) ->
+            val c = when { i < idx -> Good; i == idx -> MaterialTheme.colorScheme.primary; else -> MaterialTheme.colorScheme.outline }
+            Text("${i + 1}. $name" + if (i < idx) " ✓" else "", color = c, fontWeight = if (i == idx) FontWeight.Bold else FontWeight.Normal)
+            if (i < steps.lastIndex) Text("←", color = MaterialTheme.colorScheme.outline)
+        }
+    }
+}
+
+/** Half-circle speedometer with a needle, coloured zones and the usual marks (0, 5, 10, 25, 50, 100...). */
+@Composable
+private fun SpeedNeedleGauge(value: Double, label: String) {
+    val track = MaterialTheme.colorScheme.surfaceContainerHigh
+    val needle = MaterialTheme.colorScheme.onSurface
+    val markColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val measurer = rememberTextMeasurer()
+    val pos by animateFloatAsState(SpeedVerdict.position(value).toFloat(), animationSpec = tween(400), label = "needle")
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Canvas(Modifier.size(300.dp, 170.dp)) {
+            val stroke = 18.dp.toPx()
+            val r = minOf(size.width / 2f, size.height) - stroke - 14.dp.toPx()
+            val c = Offset(size.width / 2f, size.height - 6.dp.toPx())
+            val tl = Offset(c.x - r, c.y - r)
+            val sz = Size(2 * r, 2 * r)
+            drawArc(track, 180f, 180f, false, tl, sz, style = Stroke(stroke, cap = StrokeCap.Butt))
+            // zones: weak (red) below 15, good (amber) to 40, excellent (green) above
+            val p15 = SpeedVerdict.position(15.0).toFloat(); val p40 = SpeedVerdict.position(40.0).toFloat()
+            drawArc(Danger.copy(alpha = 0.35f), 180f, 180f * p15, false, tl, sz, style = Stroke(stroke))
+            drawArc(Warn.copy(alpha = 0.35f), 180f + 180f * p15, 180f * (p40 - p15), false, tl, sz, style = Stroke(stroke))
+            drawArc(Good.copy(alpha = 0.35f), 180f + 180f * p40, 180f * (1 - p40), false, tl, sz, style = Stroke(stroke))
+            SpeedVerdict.marks.forEachIndexed { i, m ->
+                val a = Math.toRadians(180.0 + 180.0 * i / (SpeedVerdict.marks.size - 1))
+                val inner = r - stroke / 2 - 4.dp.toPx()
+                val tx = c.x + (inner - 12.dp.toPx()) * cos(a).toFloat()
+                val ty = c.y + (inner - 12.dp.toPx()) * sin(a).toFloat()
+                val txt = if (m >= 1000) "1G" else m.toInt().toString()
+                val lay = measurer.measure(txt, TextStyle(fontSize = 10.sp, color = markColor))
+                drawText(lay, topLeft = Offset(tx - lay.size.width / 2f, ty - lay.size.height / 2f))
+            }
+            val a = Math.toRadians(180.0 + 180.0 * pos)
+            val len = r - 6.dp.toPx()
+            drawLine(needle, c, Offset(c.x + len * cos(a).toFloat(), c.y + len * sin(a).toFloat()), strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
+            drawCircle(needle, 7.dp.toPx(), c)
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(if (value >= 100) "%.0f".format(value) else "%.1f".format(value), fontSize = 44.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(6.dp))
+            Text("Mbps", Modifier.padding(bottom = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

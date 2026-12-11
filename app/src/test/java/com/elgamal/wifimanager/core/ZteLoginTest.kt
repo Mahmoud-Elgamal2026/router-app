@@ -52,3 +52,21 @@ class ZteLoginTest {
         assertEquals("admin", ZteLogin.alternateUsername("user"))
     }
 }
+
+class SpeedVerdictTest {
+    @Test fun grades() {
+        assertEquals(SpeedGrade.EXCELLENT, SpeedVerdict.download(80.0))
+        assertEquals(SpeedGrade.GOOD, SpeedVerdict.download(20.0))
+        assertEquals(SpeedGrade.WEAK, SpeedVerdict.download(4.0))
+        assertEquals(SpeedGrade.GOOD, SpeedVerdict.upload(8.0))
+        assertEquals(SpeedGrade.EXCELLENT, SpeedVerdict.ping(12.0))
+        assertEquals(SpeedGrade.WEAK, SpeedVerdict.ping(150.0))
+    }
+
+    @Test fun gaugePosition() {
+        assertEquals(0.0, SpeedVerdict.position(0.0), 1e-9)
+        assertEquals(0.5, SpeedVerdict.position(50.0), 1e-9)
+        assertEquals(1.0, SpeedVerdict.position(5000.0), 1e-9)
+        assertTrue(SpeedVerdict.position(30.0) in 0.375..0.5)
+    }
+}

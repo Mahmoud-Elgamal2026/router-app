@@ -92,6 +92,8 @@ import com.elgamal.wifimanager.ui.theme.Good
 import com.elgamal.wifimanager.ui.theme.Warn
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import com.elgamal.wifimanager.core.ZteLogin
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.foundation.clickable
 import kotlinx.coroutines.launch
 
 @Composable
@@ -199,16 +201,25 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
 
             GuestNetworkCard(vm, go, onLogin = {}, onOpen = { guestDialog = true })
 
+            val knownDevices by vm.store.devices.collectAsState()
+            var renaming by remember { mutableStateOf<com.elgamal.wifimanager.router.RouterDevice?>(null) }
+            renaming?.let { d ->
+                val k = knownDevices.firstOrNull { it.key == d.mac }
+                RenameDeviceDialog(vm, d.mac, k?.customName ?: d.name ?: "", d.ip, d.mac) { renaming = null }
+            }
             SectionTitle(t("الأجهزة المتصلة (${state.devices.size})", "Connected devices (${state.devices.size})"))
             AppCard {
                 if (state.devices.isEmpty()) Text(t("القايمة فاضية أو مش متاحة في النسخة دي.", "The list is empty or not available on this firmware."))
                 state.devices.sortedByDescending { it.active }.take(40).forEach { d ->
-                    val known = vm.store.devices.value.firstOrNull { it.key == d.mac }
+                    val known = knownDevices.firstOrNull { it.key == d.mac } ?: d.ip?.let { ip -> knownDevices.firstOrNull { it.key == "ip:$ip" } }
+                    val maker = vm.wa.oui.vendorFor(d.mac)
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text(known?.customName ?: d.name ?: vm.wa.oui.vendorFor(d.mac) ?: d.mac, fontWeight = FontWeight.Medium)
-                            Text("${d.ip ?: "-"} · ${d.mac} · ${d.conn.name}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(Modifier.weight(1f).clickable { renaming = d }) {
+                            Text(known?.customName ?: d.name ?: maker ?: d.mac, fontWeight = FontWeight.Medium)
+                            Text(listOfNotNull(d.ip ?: "-", maker, d.name?.takeIf { known?.customName != null && it != known.customName }, d.conn.name).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        IconButton(onClick = { renaming = d }) { Icon(Icons.Filled.Edit, t("غيّر الاسم", "Rename"), tint = MaterialTheme.colorScheme.primary) }
                         if (!d.active) Pill(t("مش متصل", "offline"), MaterialTheme.colorScheme.outline)
                         TextButton(onClick = {
                             if (Capability.BLOCK in adapter?.capabilities.orEmpty()) go("device/${d.mac}") else go("routerweb/block:${d.mac}")

@@ -154,12 +154,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun rename(key: String, name: String?) {
+    fun rename(key: String, name: String?, ip: String? = null, mac: String? = null) {
+        val n = name?.trim()?.ifBlank { null }
         store.updateDevices { l ->
-            if (l.none { it.key == key }) l + KnownDevice(key = key, customName = name, firstSeen = System.currentTimeMillis())
-            else l.map { if (it.key == key) it.copy(customName = name?.ifBlank { null }) else it }
+            if (l.none { it.key == key }) l + KnownDevice(key = key, ip = ip, mac = mac, customName = n, firstSeen = System.currentTimeMillis())
+            else l.map { if (it.key == key) it.copy(customName = n, ip = it.ip ?: ip, mac = it.mac ?: mac) else it }
         }
-        _scan.value = _scan.value?.let { s -> s.copy(found = s.found.map { if (it.key == key) it.copy(customName = name?.ifBlank { null }) else it }) }
+        _scan.value = _scan.value?.let { s -> s.copy(found = s.found.map { if (it.key == key) it.copy(customName = n) else it }) }
     }
 
     fun setTrusted(key: String, trusted: Boolean) = store.updateDevices { l -> l.map { if (it.key == key) it.copy(trusted = trusted) else it } }

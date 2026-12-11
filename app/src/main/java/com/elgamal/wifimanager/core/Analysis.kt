@@ -267,3 +267,41 @@ object DeviceClassifier {
         }
     }
 }
+
+/** Plain verdicts for a speed test, so the screen can say what the numbers mean in everyday terms. */
+enum class SpeedGrade { EXCELLENT, GOOD, WEAK }
+
+object SpeedVerdict {
+    /** Download in Mbps: 4K streaming needs about 15-25 Mbps per screen, HD about 5. */
+    fun download(mbps: Double): SpeedGrade = when {
+        mbps >= 40 -> SpeedGrade.EXCELLENT
+        mbps >= 15 -> SpeedGrade.GOOD
+        else -> SpeedGrade.WEAK
+    }
+
+    /** Upload in Mbps: video calls need about 2-4, sending big videos wants 20+. */
+    fun upload(mbps: Double): SpeedGrade = when {
+        mbps >= 20 -> SpeedGrade.EXCELLENT
+        mbps >= 5 -> SpeedGrade.GOOD
+        else -> SpeedGrade.WEAK
+    }
+
+    /** Ping in ms: under 30 is fine for online games, under 80 is fine for calls. */
+    fun ping(ms: Double): SpeedGrade = when {
+        ms <= 30 -> SpeedGrade.EXCELLENT
+        ms <= 80 -> SpeedGrade.GOOD
+        else -> SpeedGrade.WEAK
+    }
+
+    /** Gauge marks spaced evenly so slow and fast lines both read well (like common speed test apps). */
+    val marks = listOf(0.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0)
+
+    /** Position 0..1 on the gauge for a speed, using the uneven marks above. */
+    fun position(mbps: Double): Double {
+        if (mbps <= 0) return 0.0
+        if (mbps >= marks.last()) return 1.0
+        val i = marks.indexOfLast { it <= mbps }
+        val a = marks[i]; val b = marks[i + 1]
+        return (i + (mbps - a) / (b - a)) / (marks.size - 1)
+    }
+}
