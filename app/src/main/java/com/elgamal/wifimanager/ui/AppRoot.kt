@@ -60,6 +60,7 @@ fun AppRoot(vm: MainViewModel, startRoute: String?) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var crash by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(com.elgamal.wifimanager.app.CrashLog.read(ctx)) }
     crash?.let { text ->
+        val copiedMsg = t("اتنسخ، الصقه في الشات", "Copied, paste it in the chat")
         androidx.compose.material3.AlertDialog(
             onDismissRequest = {},
             title = { Text(t("التطبيق قفل المرة اللي فاتت", "The app closed unexpectedly last time")) },
@@ -68,7 +69,7 @@ fun AppRoot(vm: MainViewModel, startRoute: String?) {
                 androidx.compose.material3.TextButton(onClick = {
                     val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", text))
-                    android.widget.Toast.makeText(ctx, t("اتنسخ، الصقه في الشات", "Copied, paste it in the chat"), android.widget.Toast.LENGTH_LONG).show()
+                    android.widget.Toast.makeText(ctx, copiedMsg, android.widget.Toast.LENGTH_LONG).show()
                     com.elgamal.wifimanager.app.CrashLog.clear(ctx); crash = null
                 }) { Text(t("انسخ التفاصيل", "Copy details")) }
             },

@@ -94,7 +94,7 @@ private fun loginScript(user: String, pass: String): String {
   ['input','change','keyup','blur'].forEach(function(n){try{e.dispatchEvent(new Event(n,{bubbles:true}));}catch(x){}});}
  if(us) setv(us,u); setv(pw,p);
  var b=d.getElementById('LoginId'); if(!vis(b)){b=null;var bs=d.querySelectorAll('input[type=submit],input[type=button],button,a');
-  for(var k=0;k<bs.length;k++){var t=((bs[k].value||'')+' '+(bs[k].innerText||'')).toLowerCase();if(vis(bs[k])&&/log ?in|sign ?in|دخول|تسجيل/.test(t)){b=bs[k];break;}}}
+  for(var k=0;k<bs.length;k++){var t=((bs[k].value||'')+' '+(bs[k].innerText||bs[k].textContent||'')).toLowerCase();if(vis(bs[k])&&/log ?in|sign ?in|دخول|تسجيل/.test(t)){b=bs[k];break;}}}
  if(b){b.click();return 'clicked';}
  if(pw.form){pw.form.submit();return 'submitted';}
  return 'nobutton';
@@ -102,8 +102,18 @@ private fun loginScript(user: String, pass: String): String {
 """.trimIndent()
 }
 
+/** The text the router's login page shows after a failed try (wrong password, locked, another user), if any. */
+private const val PAGE_MESSAGE =
+    "(function(){function vis(e){return e.offsetWidth>0||e.offsetHeight>0||e.getClientRects().length>0;}" +
+    "var out=[];var els=document.querySelectorAll('[id*=err],[id*=Err],[class*=err],[class*=Err],[id*=tip],[class*=tip],[id*=msg],[class*=msg],[id*=Msg],[class*=warn]');" +
+    "for(var i=0;i<els.length&&out.length<3;i++){var t=(els[i].innerText||els[i].textContent||'').trim();if(t&&t.length<200&&vis(els[i])&&out.indexOf(t)<0)out.push(t);}" +
+    "return out.join(' | ');})()"
+
 private suspend fun WebView.js(script: String): String? = kotlinx.coroutines.suspendCancellableCoroutine { c ->
-    try { evaluateJavascript(script) { r -> if (c.isActive) c.resumeWith(Result.success(r?.trim('"'))) } }
+    try { evaluateJavascript(script) { r ->
+        val v = r?.let { raw -> runCatching { org.json.JSONArray("[$raw]").opt(0)?.takeIf { it != org.json.JSONObject.NULL }?.toString() }.getOrNull() }
+        if (c.isActive) c.resumeWith(Result.success(v))
+    } }
     catch (e: Exception) { if (c.isActive) c.resumeWith(Result.success(null)) }
 }
 
@@ -136,6 +146,8 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
     val auto = task == "autologin"
     var autoTried by remember { mutableStateOf(false) }
     var autoState by remember { mutableStateOf(if (auto) "working" else "") }
+    var pageMsg by remember { mutableStateOf("") }
+    var showPage by remember { mutableStateOf(!auto) }
     fun startAutoLogin(view: WebView) {
         if (!auto || autoTried || PendingLogin.pass.isEmpty()) return
         autoTried = true
@@ -147,7 +159,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                 if (res == "clicked" || res == "submitted" || res == "nobutton") break
                 delay(800)
             }
-            if (res != "clicked" && res != "submitted") { autoState = "nofield"; return@launch }
+            if (res != "clicked" && res != "submitted") { autoState = "nofield"; showPage = true; return@launch }
             for (wait in listOf(2500L, 3000L, 4000L, 5000L)) {
                 delay(wait)
                 val ok = profile != null && runCatching { vm.wa.routers.useBrowserSession(profile) }.getOrDefault(false)
@@ -163,6 +175,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                     return@launch
                 }
             }
+            pageMsg = runCatching { view.js(PAGE_MESSAGE) }.getOrNull()?.replace("\n", " ")?.trim().orEmpty()
             autoState = "failed"
         }
     }
@@ -202,7 +215,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
         IconButton(onClick = { problem = null; detail = ""; slow = false; loading = true; viewKey++ }) { Icon(Icons.Filled.Refresh, t("تحديث", "Reload")) }
         IconButton(onClick = { openInBrowser() }) { Icon(Icons.Filled.OpenInBrowser, t("افتح في المتصفح", "Open in browser")) }
     }) {
-        if (hint != null) AppCard {
+        if (hint != null && (!auto || showPage)) AppCard {
             Text(hint, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
                 if (task == "login" || auto) PrimaryButton(t("تم، سجلت دخول", "Done, I'm signed in")) {
@@ -283,7 +296,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                     runCatching { CookieManager.getInstance().flush() }
                                     if (view != null) startAutoLogin(view)
                                     // A page that "finished" but has nothing in it is the black/blank case: say so.
-                                    view?.evaluateJavascript(BLANK_CHECK) { r ->
+                                    if (!auto) view?.evaluateJavascript(BLANK_CHECK) { r ->
                                         if (r?.trim('"') == "blank" && problem == null) problem = Problem.BLANK
                                     }
                                 }
@@ -308,7 +321,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                     web = null
                                     problem = Problem.CRASHED
                                     crashes++
-                                    if (crashes <= 2) { softwareDraw = true; viewKey++ }
+                                    if (crashes <= 2) { softwareDraw = true; viewKey++ } else if (!auto) openInBrowser()
                                     return true
                                 }
                             }
@@ -319,6 +332,31 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                     modifier = Modifier.fillMaxSize(),
                     onRelease = { v -> if (v is WebView) runCatching { v.stopLoading(); v.destroy() } }
                 )
+            }
+            if (auto && !showPage && problem == null) {
+                // The sign-in runs in the router's own page underneath; on some phones that page draws black, so cover it.
+                Column(
+                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AppCard {
+                        if (autoState == "working") {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Text(t("بسجّل دخول للراوتر بنفس طريقة صفحته في المتصفح...", "Signing in to the router the same way its page does in the browser..."), fontWeight = FontWeight.Medium)
+                        } else {
+                            Text(t("الراوتر ما دخلش.", "The router didn't sign in."), fontWeight = FontWeight.Medium, color = Warn)
+                            if (pageMsg.isNotBlank()) Text(t("صفحة الراوتر بتقول: ", "The router page says: ") + pageMsg)
+                            Text(t("اتأكد من اسم المستخدم والباسورد (نفس اللي بتكتبهم في كروم)، وارجع جرّب. أو افتح الصفحة في المتصفح.",
+                                "Check the username and password (the same ones you use in Chrome) and try again, or open the page in the browser."),
+                                style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                                PrimaryButton(t("ارجع وجرّب", "Back and retry")) { back() }
+                                SecondaryButton(t("افتح في المتصفح", "Open in browser")) { openInBrowser() }
+                            }
+                            SecondaryButton(t("اعرض صفحة الراوتر", "Show router page")) { showPage = true }
+                        }
+                    }
+                }
             }
             val shown = problem ?: if (slow) Problem.SLOW else null
             if (shown != null) {

@@ -235,7 +235,10 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
 
             SectionTitle(t("أدوات", "Tools"))
             AppCard {
-                SecondaryButton(t("افتح صفحة الراوتر", "Open router page"), Modifier.fillMaxWidth()) { go("routerweb") }
+                SecondaryButton(t("افتح صفحة الراوتر في المتصفح", "Open router page in browser"), Modifier.fillMaxWidth()) {
+                    val host = vm.wa.routers.active()?.host ?: vm.link.value.gateway ?: "192.168.1.1"
+                    runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(com.elgamal.wifimanager.router.RouterHttp.normalize(host)))) }
+                }
                 if (vm.wa.routers.snapshots(active).isNotEmpty()) SecondaryButton(t("رجّع الإعدادات القديمة", "Restore previous settings"), Modifier.fillMaxWidth()) { restore = true }
                 SecondaryButton(t("صدّر ملف تشخيص (من غير كلمات سر)", "Export diagnostic file (no passwords)"), Modifier.fillMaxWidth()) {
                     scope.launch {

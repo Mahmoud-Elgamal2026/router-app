@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The app already draws its own dark look; stop the phone's dark mode from also darkening it (it turned the router page black). -->
+    <style name="Theme.Router" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
