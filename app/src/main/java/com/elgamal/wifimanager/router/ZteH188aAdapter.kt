@@ -205,12 +205,21 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         return ok
     }
 
-    private suspend fun menuData(view: String, tag: String): String {
+    private suspend fun menuData(view: String, tag: String, retry: Boolean = true): String {
         http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
         val r = http.get("/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}", ajax)
         val err = Xml.zteError(r.body)
         log.add("read $tag", r.ok && err == null, "HTTP ${r.code}${err?.let { " $it" } ?: ""}")
-        if (err != null && err.contains("SessionTimeout", true)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
+        if (err != null && err.contains("SessionTimeout", true)) {
+            // Some H188A pages answer SessionTimeout while the session itself is fine. Only call the session over
+            // when the status page says so too; otherwise retry this page once and fail just this page.
+            if (retry && tag != "devmgr_statusmgr_lua.lua" && runCatching { confirmLua() }.getOrDefault(false)) {
+                log.add("session still on", true, tag)
+                return menuData(view, tag, retry = false)
+            }
+            if (!retry && runCatching { confirmLua() }.getOrDefault(false)) throw RouterException(FailReason.HTTP_ERROR, "$tag: SessionTimeout")
+            loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED)
+        }
         if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code}")
         return r.body
     }

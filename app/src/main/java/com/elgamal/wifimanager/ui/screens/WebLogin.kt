@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -38,6 +39,7 @@ object WebLogin {
 
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun signIn(ctx: Context, url: String, user: String, pass: String, signedIn: suspend () -> Boolean): Outcome = withContext(Dispatchers.Main) {
+        val closing = java.util.concurrent.atomic.AtomicBoolean(false)
         val wv = try {
             WebView(android.view.ContextThemeWrapper(ctx, android.R.style.Theme_Material_Light_NoActionBar))
         } catch (e: Throwable) {
@@ -75,6 +77,10 @@ object WebLogin {
             var cert: Outcome.Cert? = null
             var authTries = 0
             wv.webViewClient = object : WebViewClient() {
+                // Once the sign-in is done, the hidden page must not reach the router again: closing it could
+                // otherwise send the router's own "log out" and end the session the app just took over.
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? =
+                    if (closing.get()) WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) else null
                 override fun onPageStarted(view: WebView?, u: String?, favicon: android.graphics.Bitmap?) { ev("start:" + short(u)) }
                 override fun onPageFinished(view: WebView?, u: String?) {
                     ev("done:" + short(u))
@@ -142,19 +148,42 @@ object WebLogin {
                 if (alreadyIn()) return@withContext Outcome.Ok
                 return@withContext Outcome.NoForm(runCatching { wv.js(PAGE_SHAPE) }.getOrNull().orEmpty().take(400) + " ev=" + events.joinToString(" "))
             }
-            for (wait in listOf(2500L, 3000L, 4000L, 5000L)) {
+            // Some routers take a while after Login; and once the page has left its login form it has signed in,
+            // so keep trying to take over that session a little longer instead of calling the password wrong.
+            for (wait in listOf(2500L, 3000L, 4000L, 5000L, 6000L, 8000L)) {
                 delay(wait)
                 runCatching { CookieManager.getInstance().flush() }
                 if (runCatching { signedIn() }.getOrDefault(false)) return@withContext Outcome.Ok
+                val formGone = runCatching { wv.js(HAS_PASSWORD_BOX) }.getOrNull()?.contains("no") == true
+                if (!formGone && wait >= 5000L) {
+                    val msg = runCatching { wv.js(PAGE_MESSAGE) }.getOrNull()?.replace("\n", " ")?.trim()?.trim('"').orEmpty()
+                    if (msg.isNotEmpty()) return@withContext Outcome.Rejected(msg)
+                }
             }
+            val formGone = runCatching { wv.js(HAS_PASSWORD_BOX) }.getOrNull()?.contains("no") == true
+            if (formGone) return@withContext Outcome.NoPage("signed in on the page, but the app could not use that session " + events.joinToString(" "))
             Outcome.Rejected(runCatching { wv.js(PAGE_MESSAGE) }.getOrNull()?.replace("\n", " ")?.trim().orEmpty())
         } finally {
+            closing.set(true)
+            runCatching { wv.evaluateJavascript(NEUTER, null) }
             runCatching { (wv.parent as? android.view.ViewGroup)?.removeView(wv) }
             runCatching { wv.stopLoading(); wv.destroy() }
         }
     }
 
     private const val t25 = "no answer in 25 s"
+
+    /** "yes" while the page still shows a visible password box (the login form), "no" once it has moved on. */
+    private const val HAS_PASSWORD_BOX = "(function(){function vis(e){return e.offsetWidth>0||e.offsetHeight>0||e.getClientRects().length>0;}" +
+        "function docs(d,o){o.push(d);var f=d.querySelectorAll('frame,iframe');for(var i=0;i<f.length;i++){try{var c=f[i].contentDocument;if(c)docs(c,o);}catch(x){}}return o;}" +
+        "var all=docs(document,[]);for(var k=0;k<all.length;k++){var l=all[k].querySelectorAll('input[type=password]');for(var i=0;i<l.length;i++)if(vis(l[i]))return 'yes';}return 'no';})()"
+
+    /** Silences the page before it is closed: no unload handlers, no more requests from it. */
+    private const val NEUTER = """(function(){function n(w){try{w.onbeforeunload=null;w.onunload=null;w.onpagehide=null;
+var X=w.XMLHttpRequest&&w.XMLHttpRequest.prototype;if(X){X.open=function(){};X.send=function(){};}
+w.fetch=function(){return new Promise(function(){});};if(w.navigator)w.navigator.sendBeacon=function(){return true;};
+['beforeunload','unload','pagehide','visibilitychange'].forEach(function(e){w.addEventListener(e,function(ev){ev.stopImmediatePropagation();},true);});
+for(var i=0;i<w.frames.length;i++)n(w.frames[i]);}catch(e){}}n(window);})();"""
 
     /** Scheme and path only (no query), for the error details. */
     private fun short(u: String?): String = runCatching { android.net.Uri.parse(u).let { (it.scheme ?: "") + ":" + (it.path ?: "") } }.getOrDefault("?").take(30)
