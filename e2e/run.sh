@@ -11,7 +11,7 @@ adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
-adb install -r -g app/build/outputs/apk/release/app-release.apk
+adb install -r -g app/build/outputs/apk/release/app-release.apk || { echo "INSTALL FAILED"; exit 1; }
 adb shell getprop ro.build.version.release
 adb shell dumpsys package com.google.android.webview | grep -m1 versionName || true
 # the emulator reaches the computer running it at 10.0.2.2
