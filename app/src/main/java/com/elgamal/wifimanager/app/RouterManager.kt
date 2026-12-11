@@ -107,7 +107,25 @@ class RouterManager(private val context: Context, private val store: Store) {
         return p.copy(adapterId = g.kind.name)
     }
 
-    /** Make sure we are logged in (using the saved password). Used by background jobs. */
+    /**
+     * For background jobs: use the screen's session if it's signed in, otherwise sign in on a separate connection
+     * with the saved password and sign that one out afterwards. So a job never signs the screen back in after the
+     * user tapped «خروج», and never leaves an extra session open on the router.
+     */
+    suspend fun <T> withBackgroundSession(block: suspend (RouterAdapter) -> T): T? {
+        val cur = current()
+        if (cur != null && cur.loggedIn) return block(cur)
+        val p = active() ?: return null
+        val pass = savedPassword(p) ?: return null
+        val kind = try { RouterKind.valueOf(p.adapterId) } catch (e: Exception) { RouterKind.GENERIC }
+        val a = RouterDetector.create(kind, p.host, store.settings.value.experimentalWrites)
+        return try {
+            mutex.withLock { a.login(p.username, pass) }
+            block(a)
+        } catch (e: RouterException) { null } finally { runCatching { a.logout() } }
+    }
+
+    /** Make sure we are logged in (using the saved password). Used when the user asks for a change from the app. */
     suspend fun ensureLoggedIn(): RouterAdapter? {
         val p = active() ?: return null
         val a = adapterFor(p)
@@ -142,13 +160,14 @@ class RouterManager(private val context: Context, private val store: Store) {
     suspend fun expireGuest(): Boolean {
         val g = store.guest.value ?: return false
         if (g.closed || System.currentTimeMillis() < g.expiresAt) return false
-        val a = ensureLoggedIn()
-        val ok = if (a != null && Capability.GUEST in a.capabilities) {
-            try {
-                a.setWifi(g.wifiId, null, PasswordCheck.generate(16), null, null, false)
-                true
-            } catch (e: Exception) { false }
-        } else false
+        val ok = withBackgroundSession { a ->
+            if (Capability.GUEST in a.capabilities) {
+                try {
+                    a.setWifi(g.wifiId, null, PasswordCheck.generate(16), null, null, false)
+                    true
+                } catch (e: Exception) { false }
+            } else false
+        } ?: false
         store.setGuest(g.copy(closed = ok))
         return ok
     }

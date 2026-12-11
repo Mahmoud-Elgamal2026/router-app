@@ -100,8 +100,8 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val now = System.currentTimeMillis()
         data class Seen(val key: String, val ip: String?, val mac: String?, val name: String?, val vendor: String?)
         val seen = LinkedHashMap<String, Seen>()
-        app.routers.ensureLoggedIn()?.takeIf { Capability.DEVICES in it.capabilities }?.let { a ->
-            try {
+        app.routers.withBackgroundSession { a ->
+            if (Capability.DEVICES in a.capabilities) try {
                 a.devices().filter { it.active }.forEach { d -> seen[d.mac] = Seen(d.mac, d.ip, d.mac, d.name, app.oui.vendorFor(d.mac)) }
             } catch (_: Exception) {}
         }
@@ -157,7 +157,10 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     private suspend fun checkPause(app: WifiApp, s: AppSettings) {
         val rules = app.store.pauseRules.value.filter { it.enabled }
         if (rules.isEmpty()) return
-        val a = app.routers.ensureLoggedIn()
+        app.routers.withBackgroundSession { a -> applyPause(app, s, rules, a) } ?: applyPause(app, s, rules, null)
+    }
+
+    private suspend fun applyPause(app: WifiApp, s: AppSettings, rules: List<com.elgamal.wifimanager.data.PauseRule>, a: com.elgamal.wifimanager.router.RouterAdapter?) {
         val canBlock = a != null && (Capability.PAUSE in a.capabilities || Capability.BLOCK in a.capabilities)
         for (r in rules) {
             val want = PauseSchedule.isPausedNow(r)

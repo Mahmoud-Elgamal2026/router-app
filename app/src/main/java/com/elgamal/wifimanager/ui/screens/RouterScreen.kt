@@ -192,7 +192,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                 InfoRow(t("إصدار الهاردوير", "Hardware"), state.info?.hardware)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryButton(t("تحديث", "Refresh")) { vm.refreshRouter() }
-                    SecondaryButton(t("خروج", "Sign out")) { scope.launch { adapter?.logout(); vm.routerLoggedOut() }; vm.routerLoggedOut() }
+                    SecondaryButton(t("خروج", "Sign out")) { vm.signOut() }
                 }
             }
 

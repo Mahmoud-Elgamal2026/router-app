@@ -244,6 +244,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         s.copy(loggedIn = true, info = info, wifi = wifi, devices = devs, wan = wan)
     }
 
+    /**
+     * «خروج»: the screen goes back to the sign-in form right away, on a fresh connection. The router is told in the
+     * background, so a slow router can't leave the screen stuck.
+     */
+    fun signOut() {
+        val a = wa.routers.current()
+        wa.routers.reset()
+        routerLoggedOut()
+        if (a != null) viewModelScope.launch { runCatching { kotlinx.coroutines.withTimeoutOrNull(8000) { a.logout() } } }
+    }
+
     fun routerLoggedOut() { routerGen++; _router.value = RouterState(rev = _router.value.rev + 1); _tune.value = TuneState(backupTime = tuneBackup().first) }
 
     // ---------- best settings ----------
