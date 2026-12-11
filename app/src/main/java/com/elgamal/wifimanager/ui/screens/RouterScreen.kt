@@ -360,6 +360,8 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
     var scanning by remember { mutableStateOf(false) }
     var scanResult by remember { mutableStateOf<LabelInfo?>(null) }
     var scanError by remember { mutableStateOf(false) }
+    var webBusy by remember { mutableStateOf(false) }
+    var webError by remember { mutableStateOf<WebLogin.Outcome?>(null) }
     val state by vm.router.collectAsState()
     val link by vm.link.collectAsState()
     val ctx = LocalContext.current
@@ -429,16 +431,49 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                 SecondaryButton(t("جرّب باسم $alt", "Try username $alt")) { user = alt; tryAlt(alt) }
             }
         }
+        if (webBusy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(t("بسجّل دخول بنفس طريقة صفحة الراوتر في المتصفح... (لحد ٣٠ ثانية)", "Signing in the same way the router page does in the browser... (up to 30 s)"), fontWeight = FontWeight.Medium)
+        }
+        webError?.let { e ->
+            Text(
+                when (e) {
+                    is WebLogin.Outcome.Rejected -> t("الراوتر ما قبلش الدخول.", "The router didn't accept the sign-in.") +
+                        (if (e.pageMessage.isNotBlank()) t(" صفحة الراوتر بتقول: ", " The router page says: ") + e.pageMessage else "") +
+                        t(" اتأكد إن اسم المستخدم والباسورد هما نفس اللي بتدخل بيهم في كروم.", " Check the username and password are the ones you use in Chrome.")
+                    WebLogin.Outcome.NoForm -> t("صفحة الراوتر فتحت بس ما لقيتش فيها خانة الباسورد.", "The router page opened but no password box was found.")
+                    is WebLogin.Outcome.NoPage -> t("صفحة الراوتر ما فتحتش جوه التطبيق (${e.detail}). اتأكد إنك على واي فاي البيت.", "The router page didn't open inside the app (${e.detail}). Make sure you're on the home Wi-Fi.")
+                    WebLogin.Outcome.Ok -> ""
+                },
+                color = Danger, style = MaterialTheme.typography.bodySmall
+            )
+            Text("WebView: " + WebLogin.webViewVersion(ctx), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SecondaryButton(t("افتح صفحة الراوتر في المتصفح", "Open router page in browser")) {
+                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(com.elgamal.wifimanager.router.RouterHttp.normalize(p.host)))) }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton(t("دخول", "Sign in"), enabled = pass.isNotEmpty() && user.isNotBlank() && !state.busy) {
-                if (p.adapterId == RouterKind.ZTE_H188A.name || p.adapterId == RouterKind.ZTE_GENERIC.name) {
+            PrimaryButton(t("دخول", "Sign in"), enabled = pass.isNotEmpty() && user.isNotBlank() && !state.busy && !webBusy) {
+                if (p.adapterId == RouterKind.ZTE_H188A.name || p.adapterId == RouterKind.ZTE_GENERIC.name || p.adapterId == RouterKind.GENERIC.name) {
                     // ZTE firmware changes how its login page scrambles the password, so let the router's own page sign in.
                     if (user.trim() != p.username) {
                         vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, user.trim(), saved, saved != null, link, p.id)
                         vm.wa.routers.reset()
                     }
-                    PendingLogin.user = user.trim(); PendingLogin.pass = pass; PendingLogin.remember = rememberMe
-                    go("routerweb/autologin")
+                    val u = user.trim(); val pw = pass; val rem = rememberMe
+                    webBusy = true; webError = null
+                    scope.launch {
+                        val prof = vm.wa.routers.active() ?: p
+                        val r = WebLogin.signIn(ctx, com.elgamal.wifimanager.router.RouterHttp.normalize(prof.host), u, pw) {
+                            vm.wa.routers.useBrowserSession(vm.wa.routers.active() ?: prof)
+                        }
+                        webBusy = false
+                        if (r is WebLogin.Outcome.Ok) {
+                            val cur = vm.wa.routers.active() ?: prof
+                            runCatching { vm.wa.routers.saveProfile(cur.label, RouterKind.valueOf(cur.adapterId), cur.host, u, if (rem) pw else null, rem, link, cur.id) }
+                            vm.refreshRouter()
+                        } else webError = r
+                    }
                     return@PrimaryButton
                 }
                 vm.routerRun { s ->

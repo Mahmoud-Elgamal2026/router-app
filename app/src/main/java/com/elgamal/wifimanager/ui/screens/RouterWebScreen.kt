@@ -80,21 +80,21 @@ object PendingLogin {
  * Fills the router's own login form and presses its login button, so the router's own script does the sign-in
  * (whatever hashing or encryption this firmware uses). Returns: clicked, submitted, nofield or nobutton.
  */
-private fun loginScript(user: String, pass: String): String {
+internal fun loginScript(user: String, pass: String): String {
     val u = org.json.JSONObject.quote(user)
     val pw = org.json.JSONObject.quote(pass)
     return """
 (function(u,p){
  function vis(e){return !!e && !e.disabled && (e.offsetWidth>0||e.offsetHeight>0||e.getClientRects().length>0);}
- var d=document;
- var pw=d.getElementById('Frm_Password'); if(!vis(pw)){pw=null;var ps=d.querySelectorAll('input[type=password]');for(var i=0;i<ps.length;i++){if(vis(ps[i])){pw=ps[i];break;}}}
+ function pick(id,sel,test){var e=document.getElementById(id);if(e)return e;var l=document.querySelectorAll(sel),any=null;
+  for(var i=0;i<l.length;i++){if(test&&!test(l[i]))continue;if(vis(l[i]))return l[i];if(!any)any=l[i];}return any;}
+ var pw=pick('Frm_Password','input[type=password]');
  if(!pw) return 'nofield';
- var us=d.getElementById('Frm_Username'); if(!vis(us)){us=null;var ins=d.querySelectorAll('input[type=text],input[type=email],input:not([type])');for(var j=0;j<ins.length;j++){if(vis(ins[j])){us=ins[j];break;}}}
+ var us=pick('Frm_Username','input[type=text],input[type=email],input:not([type])');
  function setv(e,v){try{var ds=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');ds.set.call(e,v);}catch(x){e.value=v;}
   ['input','change','keyup','blur'].forEach(function(n){try{e.dispatchEvent(new Event(n,{bubbles:true}));}catch(x){}});}
  if(us) setv(us,u); setv(pw,p);
- var b=d.getElementById('LoginId'); if(!vis(b)){b=null;var bs=d.querySelectorAll('input[type=submit],input[type=button],button,a');
-  for(var k=0;k<bs.length;k++){var t=((bs[k].value||'')+' '+(bs[k].innerText||bs[k].textContent||'')).toLowerCase();if(vis(bs[k])&&/log ?in|sign ?in|دخول|تسجيل/.test(t)){b=bs[k];break;}}}
+ var b=pick('LoginId','input[type=submit],input[type=button],button,a',function(x){var t=((x.value||'')+' '+(x.innerText||x.textContent||'')).toLowerCase();return /log ?in|sign ?in|دخول|تسجيل/.test(t);});
  if(b){b.click();return 'clicked';}
  if(pw.form){pw.form.submit();return 'submitted';}
  return 'nobutton';
@@ -102,14 +102,19 @@ private fun loginScript(user: String, pass: String): String {
 """.trimIndent()
 }
 
+/** Makes the page use its normal light colours even if the phone is in dark mode. */
+internal const val FORCE_LIGHT =
+    "(function(){try{var s=document.createElement('style');s.textContent=':root{color-scheme:light only !important}';" +
+    "(document.head||document.documentElement).appendChild(s);document.documentElement.style.colorScheme='light';}catch(e){}})()"
+
 /** The text the router's login page shows after a failed try (wrong password, locked, another user), if any. */
-private const val PAGE_MESSAGE =
+internal const val PAGE_MESSAGE =
     "(function(){function vis(e){return e.offsetWidth>0||e.offsetHeight>0||e.getClientRects().length>0;}" +
     "var out=[];var els=document.querySelectorAll('[id*=err],[id*=Err],[class*=err],[class*=Err],[id*=tip],[class*=tip],[id*=msg],[class*=msg],[id*=Msg],[class*=warn]');" +
     "for(var i=0;i<els.length&&out.length<3;i++){var t=(els[i].innerText||els[i].textContent||'').trim();if(t&&t.length<200&&vis(els[i])&&out.indexOf(t)<0)out.push(t);}" +
     "return out.join(' | ');})()"
 
-private suspend fun WebView.js(script: String): String? = kotlinx.coroutines.suspendCancellableCoroutine { c ->
+internal suspend fun WebView.js(script: String): String? = kotlinx.coroutines.suspendCancellableCoroutine { c ->
     try { evaluateJavascript(script) { r ->
         val v = r?.let { raw -> runCatching { org.json.JSONArray("[$raw]").opt(0)?.takeIf { it != org.json.JSONObject.NULL }?.toString() }.getOrNull() }
         if (c.isActive) c.resumeWith(Result.success(v))
@@ -143,6 +148,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
     var softwareDraw by remember { mutableStateOf(false) }
     var viewKey by remember { mutableIntStateOf(0) }
     var crashes by remember { mutableIntStateOf(0) }
+    var consoleErr by remember { mutableStateOf("") }
     val auto = task == "autologin"
     var autoTried by remember { mutableStateOf(false) }
     var autoState by remember { mutableStateOf(if (auto) "working" else "") }
@@ -252,7 +258,12 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
             key(viewKey) {
                 AndroidView(
                     factory = { c ->
-                        val wv = try { WebView(c) } catch (e: Throwable) {
+                        val wv = try {
+                            // The WebView takes "dark mode" from the app's dark theme and asks the router page for dark colours;
+                            // the router page doesn't support that, so its text came out invisible (black on black, then white on white).
+                            // Give it a light theme so the page draws exactly like in Chrome.
+                            WebView(android.view.ContextThemeWrapper(c, android.R.style.Theme_Material_Light_NoActionBar))
+                        } catch (e: Throwable) {
                             // No working WebView on this phone (missing or updating): show the error card instead of closing the app.
                             problem = Problem.ERROR; detail = "WebView: ${e.javaClass.simpleName}"; loading = false
                             return@AndroidView android.widget.FrameLayout(c)
@@ -285,6 +296,10 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             }
                             webChromeClient = object : WebChromeClient() {
+                                override fun onConsoleMessage(m: android.webkit.ConsoleMessage?): Boolean {
+                                    if (m?.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) consoleErr = (m.message() ?: "").take(160)
+                                    return true
+                                }
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) { if (newProgress >= 100) loading = false }
                             }
                             webViewClient = object : WebViewClient() {
@@ -294,6 +309,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     loading = false; slow = false
                                     runCatching { CookieManager.getInstance().flush() }
+                                    runCatching { view?.evaluateJavascript(FORCE_LIGHT, null) }
                                     if (view != null) startAutoLogin(view)
                                     // A page that "finished" but has nothing in it is the black/blank case: say so.
                                     if (!auto) view?.evaluateJavascript(BLANK_CHECK) { r ->
@@ -379,6 +395,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                               "Make sure you're on the home Wi-Fi (not mobile data) and try \"Other display mode\". If it still fails, open it in the browser and sign in there."),
                             style = MaterialTheme.typography.bodySmall
                         )
+                        if (consoleErr.isNotBlank()) Text("JS: $consoleErr", style = MaterialTheme.typography.labelSmall, color = Warn)
                         if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.labelSmall, color = Warn)
                         Text(base, style = MaterialTheme.typography.labelSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {

@@ -147,7 +147,11 @@ fun WifiScreen(vm: MainViewModel, go: (String) -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
             Tool(Icons.Filled.QrCode2, t("QR للضيوف", "Guest QR"), Modifier.weight(1f)) { go("qr") }
             Tool(Icons.Filled.DataUsage, t("باقة الموبايل", "Mobile data"), Modifier.weight(1f)) { go("data") }
-            Tool(Icons.Filled.OpenInBrowser, t("صفحة الراوتر", "Router page"), Modifier.weight(1f)) { go("routerweb") }
+            Tool(Icons.Filled.OpenInBrowser, t("صفحة الراوتر", "Router page"), Modifier.weight(1f)) {
+                // The router page opens in the browser, where it works on every phone.
+                val host = vm.wa.routers.active()?.host ?: vm.link.value.gateway ?: "192.168.1.1"
+                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(com.elgamal.wifimanager.router.RouterHttp.normalize(host)))) }
+            }
         }
 
         SectionTitle(t("الشبكات اللي حواليك (${aps.size})", "Nearby networks (${aps.size})"))
