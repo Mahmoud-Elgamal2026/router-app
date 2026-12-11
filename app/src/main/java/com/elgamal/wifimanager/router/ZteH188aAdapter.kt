@@ -34,6 +34,8 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     private var sessionToken: String? = null
     private var mode: Mode = Mode.UNKNOWN
     override var loggedIn = false
+    /** Goes up on sign-out; a sign-in check that started before it can't mark us signed in afterwards. */
+    @Volatile private var epoch = 0
         private set
 
     enum class Mode { UNKNOWN, LUA, GCH, BROWSER }
@@ -55,6 +57,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     private val ajax get() = mapOf("X-Requested-With" to "XMLHttpRequest", "Origin" to http.base.trimEnd('/'))
 
     override suspend fun login(username: String, password: String) {
+        val started = epoch
         log.clear()
         val pass = if (alternate) password.trim() else password
         log.add("router address", true, http.base)
@@ -74,12 +77,13 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         for (strategy in strategies) {
             try {
                 strategy(username, pass, first.body)
+                if (started != epoch) throw RouterException(FailReason.CANCELLED)
                 loggedIn = true
                 log.add("logged in", true, mode.name)
                 return
             } catch (e: RouterException) {
                 if (e.reason in setOf(FailReason.WRONG_PASSWORD, FailReason.LOCKED, FailReason.OTHER_USER, FailReason.UNREACHABLE,
-                        FailReason.LOGIN_NOT_CONFIRMED, FailReason.TLS_ERROR)) throw e
+                        FailReason.LOGIN_NOT_CONFIRMED, FailReason.TLS_ERROR, FailReason.CANCELLED)) throw e
                 errors.add(e)
             }
         }
@@ -185,6 +189,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
 
     /** The user signed in on the real router page inside the app; borrow that session. */
     suspend fun useBrowserSession(): Boolean {
+        val started = epoch
         log.clear()
         if (!http.importWebViewCookies()) return false
         http.get("/")
@@ -195,6 +200,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             log.add("browser session check (gch)", ok, "HTTP ${tpl.code}")
         }
         log.add("browser session", ok)
+        if (ok && started != epoch) { log.add("signed out meanwhile", false); return false }
         if (ok) { loggedIn = true; mode = Mode.BROWSER }
         return ok
     }
@@ -411,6 +417,8 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     }
 
     override suspend fun logout() {
+        epoch++
+        loggedIn = false
         try { http.postForm("/?_type=loginData&_tag=logout_entry", mapOf("IF_LogOff" to "1", "_sessionTOKEN" to (sessionToken ?: ""))) } catch (_: Exception) {}
         loggedIn = false
         http.clearCookies()

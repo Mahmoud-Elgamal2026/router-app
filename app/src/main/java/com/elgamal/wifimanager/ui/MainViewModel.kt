@@ -55,7 +55,9 @@ data class RouterState(
     val devices: List<RouterDevice> = emptyList(),
     val wan: WanInfo? = null,
     val error: RouterException? = null,
-    val message: String? = null
+    val message: String? = null,
+    /** Bumped on every sign-out so the screen always redraws and re-reads the sign-in state. */
+    val rev: Int = 0
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -212,9 +214,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun dataUsage(): DataUsageInfo? = store.settings.value.let { DataUsage.mobileUsage(getApplication(), it.dataCycleStartDay, it.dataBundleGb.takeIf { g -> g > 0 } ?: 0.0) }
 
     // ---------- router ----------
+    /** Changes on sign-out, so work that was still running can't put the old session back on screen. */
+    private var routerGen = 0
+
     fun routerRun(block: suspend (RouterState) -> RouterState) = viewModelScope.launch {
+        val gen = routerGen
         _router.value = _router.value.copy(busy = true, error = null, message = null)
-        _router.value = try {
+        val next = try {
             block(_router.value).copy(busy = false)
         } catch (e: RouterException) {
             _router.value.copy(busy = false, error = e, loggedIn = wa.routers.current()?.loggedIn == true)
@@ -223,6 +229,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             _router.value.copy(busy = false, error = RouterException(com.elgamal.wifimanager.router.FailReason.HTTP_ERROR, e.message))
         }
+        _router.value = if (gen == routerGen) next else _router.value.copy(busy = false, message = next.message)
     }
 
     fun setRouterMessage(m: String?) { _router.value = _router.value.copy(message = m, error = null) }
@@ -237,7 +244,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         s.copy(loggedIn = true, info = info, wifi = wifi, devices = devs, wan = wan)
     }
 
-    fun routerLoggedOut() { _router.value = RouterState(); _tune.value = TuneState(backupTime = tuneBackup().first) }
+    fun routerLoggedOut() { routerGen++; _router.value = RouterState(rev = _router.value.rev + 1); _tune.value = TuneState(backupTime = tuneBackup().first) }
 
     // ---------- best settings ----------
     private val _tune = MutableStateFlow(TuneState())

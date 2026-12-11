@@ -270,7 +270,12 @@ def sign_in(password, expect_ok, label):
     scroll_top()
     nodes = dump()
     if router_signed_in(nodes):
-        tap_words(["خروج", "Sign out"], 2); nodes = dump()
+        tap_words(["خروج", "Sign out"], 1)
+        for _ in range(10):
+            nodes = dump()
+            if [n for n in nodes if "EditText" in n.cls]: break
+            time.sleep(1)
+        check(f"{label}: sign out shows the sign-in form", bool([n for n in nodes if "EditText" in n.cls]), all_text(nodes)[:300])
     eds = [n for n in nodes if "EditText" in n.cls]
     user = find(["اسم المستخدم", "Username"], eds) or (eds[0] if eds else None)
     pw = find(["كلمة سر الراوتر", "Router password"], eds) or (eds[1] if len(eds) > 1 else None)
