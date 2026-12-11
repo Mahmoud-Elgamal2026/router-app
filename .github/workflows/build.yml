@@ -45,10 +45,20 @@ jobs:
           name: Router-apk
           path: out/Router.apk
 
+      - name: Read version
+        id: ver
+        run: echo "name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
+
+      # Every build on main publishes (or refreshes) the release for the app's version,
+      # so the download link stays the same until the version number changes.
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.name }}
+          target_commitish: ${{ github.sha }}
           files: out/Router.apk
-          name: "راوتر ${{ github.ref_name }}"
+          overwrite_files: true
+          make_latest: true
+          name: "راوتر v${{ steps.ver.outputs.name }}"
           body: "حمّل Router.apk من تحت وافتحه على الموبايل عشان تسطّبه."
