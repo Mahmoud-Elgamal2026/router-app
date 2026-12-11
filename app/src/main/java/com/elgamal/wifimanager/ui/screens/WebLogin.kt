@@ -27,7 +27,7 @@ object WebLogin {
     sealed class Outcome {
         object Ok : Outcome()
         data class NoPage(val detail: String) : Outcome()
-        object NoForm : Outcome()
+        data class NoForm(val shape: String) : Outcome()
         data class Rejected(val pageMessage: String) : Outcome()
     }
 
@@ -52,10 +52,20 @@ object WebLogin {
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
             }
-            // Give the hidden page a phone-sized screen so its form is laid out as usual.
-            val w = 1080; val h = 2000
-            wv.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
-            wv.layout(0, 0, w, h)
+            // Put the page behind the app's own screen, fully transparent and untouchable: the router page then runs
+            // as if it were shown (some pages only build their form when visible), but the user never sees it.
+            val root = (ctx as? android.app.Activity)?.findViewById<android.view.ViewGroup>(android.R.id.content)
+            wv.alpha = 0f
+            wv.isFocusable = false
+            wv.isClickable = false
+            wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            if (root != null) {
+                root.addView(wv, 0, android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT))
+            } else {
+                val w = 1080; val h = 2000
+                wv.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+                wv.layout(0, 0, w, h)
+            }
             wv.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, u: String?) { loaded.complete(null) }
                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
@@ -72,12 +82,12 @@ object WebLogin {
 
             // The login form is built by script: wait for it, then fill it and press the router's own login button.
             var res: String? = null
-            for (i in 0 until 15) {
+            for (i in 0 until 25) {
                 res = wv.js(loginScript(user, pass))
                 if (res == "clicked" || res == "submitted" || res == "nobutton") break
                 delay(800)
             }
-            if (res != "clicked" && res != "submitted") return@withContext Outcome.NoForm
+            if (res != "clicked" && res != "submitted") return@withContext Outcome.NoForm(runCatching { wv.js(PAGE_SHAPE) }.getOrNull().orEmpty().take(400))
             for (wait in listOf(2500L, 3000L, 4000L, 5000L)) {
                 delay(wait)
                 runCatching { CookieManager.getInstance().flush() }
@@ -85,6 +95,7 @@ object WebLogin {
             }
             Outcome.Rejected(runCatching { wv.js(PAGE_MESSAGE) }.getOrNull()?.replace("\n", " ")?.trim().orEmpty())
         } finally {
+            runCatching { (wv.parent as? android.view.ViewGroup)?.removeView(wv) }
             runCatching { wv.stopLoading(); wv.destroy() }
         }
     }

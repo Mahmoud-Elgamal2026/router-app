@@ -441,13 +441,18 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                     is WebLogin.Outcome.Rejected -> t("الراوتر ما قبلش الدخول.", "The router didn't accept the sign-in.") +
                         (if (e.pageMessage.isNotBlank()) t(" صفحة الراوتر بتقول: ", " The router page says: ") + e.pageMessage else "") +
                         t(" اتأكد إن اسم المستخدم والباسورد هما نفس اللي بتدخل بيهم في كروم.", " Check the username and password are the ones you use in Chrome.")
-                    WebLogin.Outcome.NoForm -> t("صفحة الراوتر فتحت بس ما لقيتش فيها خانة الباسورد.", "The router page opened but no password box was found.")
+                    is WebLogin.Outcome.NoForm -> t("صفحة الراوتر فتحت بس ما لقيتش فيها خانة الباسورد. اضغط «انسخ التفاصيل» وابعتهالي.", "The router page opened but no password box was found. Tap \"Copy details\" and send them.")
                     is WebLogin.Outcome.NoPage -> t("صفحة الراوتر ما فتحتش جوه التطبيق (${e.detail}). اتأكد إنك على واي فاي البيت.", "The router page didn't open inside the app (${e.detail}). Make sure you're on the home Wi-Fi.")
                     WebLogin.Outcome.Ok -> ""
                 },
                 color = Danger, style = MaterialTheme.typography.bodySmall
             )
-            Text("WebView: " + WebLogin.webViewVersion(ctx), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val details = "WebView: " + WebLogin.webViewVersion(ctx) + ((e as? WebLogin.Outcome.NoForm)?.shape?.let { "\n$it" } ?: "")
+            Text(details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (e is WebLogin.Outcome.NoForm) SecondaryButton(t("انسخ التفاصيل", "Copy details")) {
+                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("router page", details))
+            }
             SecondaryButton(t("افتح صفحة الراوتر في المتصفح", "Open router page in browser")) {
                 runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(com.elgamal.wifimanager.router.RouterHttp.normalize(p.host)))) }
             }

@@ -86,21 +86,31 @@ internal fun loginScript(user: String, pass: String): String {
     return """
 (function(u,p){
  function vis(e){return !!e && !e.disabled && (e.offsetWidth>0||e.offsetHeight>0||e.getClientRects().length>0);}
- function pick(id,sel,test){var e=document.getElementById(id);if(e)return e;var l=document.querySelectorAll(sel),any=null;
-  for(var i=0;i<l.length;i++){if(test&&!test(l[i]))continue;if(vis(l[i]))return l[i];if(!any)any=l[i];}return any;}
- var pw=pick('Frm_Password','input[type=password]');
+ function docs(d,out){out.push(d);var f=d.querySelectorAll('frame,iframe');for(var i=0;i<f.length;i++){try{var c=f[i].contentDocument;if(c)docs(c,out);}catch(x){}}return out;}
+ function pick(d,ids,sel,test){for(var k=0;k<ids.length;k++){var e=d.getElementById(ids[k]);if(e)return e;}
+  var l=d.querySelectorAll(sel),any=null;for(var i=0;i<l.length;i++){if(test&&!test(l[i]))continue;if(vis(l[i]))return l[i];if(!any)any=l[i];}return any;}
+ var all=docs(document,[]),pw=null,dd=document;
+ for(var di=0;di<all.length&&!pw;di++){pw=pick(all[di],['Frm_Password','Password','password','txtPwd','pwd'],'input[type=password]');if(pw)dd=all[di];}
  if(!pw) return 'nofield';
- var us=pick('Frm_Username','input[type=text],input[type=email],input:not([type])');
+ var us=pick(dd,['Frm_Username','Username','username','txtUser','user'],'input[type=text],input[type=email],input:not([type])');
  function setv(e,v){try{var ds=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');ds.set.call(e,v);}catch(x){e.value=v;}
   ['input','change','keyup','blur'].forEach(function(n){try{e.dispatchEvent(new Event(n,{bubbles:true}));}catch(x){}});}
- if(us) setv(us,u); setv(pw,p);
- var b=pick('LoginId','input[type=submit],input[type=button],button,a',function(x){var t=((x.value||'')+' '+(x.innerText||x.textContent||'')).toLowerCase();return /log ?in|sign ?in|دخول|تسجيل/.test(t);});
+ if(us&&us!==pw) setv(us,u); setv(pw,p);
+ var b=pick(dd,['LoginId','loginBtn','login','btnLogin'],'input[type=submit],input[type=button],button,a',function(x){var t=((x.value||'')+' '+(x.innerText||x.textContent||'')).toLowerCase();return /log ?in|sign ?in|دخول|تسجيل/.test(t);});
  if(b){b.click();return 'clicked';}
  if(pw.form){pw.form.submit();return 'submitted';}
  return 'nobutton';
 })($u,$pw)
 """.trimIndent()
 }
+
+/** What the page has, for the error report: address, title, frames and input fields (types, ids and names only, never values). */
+internal const val PAGE_SHAPE =
+    "(function(){function docs(d,o){o.push(d);var f=d.querySelectorAll('frame,iframe');for(var i=0;i<f.length;i++){try{var c=f[i].contentDocument;if(c)docs(c,o);}catch(x){o.push(null);}}return o;}" +
+    "var all=docs(document,[]),out=[];out.push('url='+location.pathname+location.search.substring(0,40));out.push('title='+(document.title||'').substring(0,40));" +
+    "out.push('ready='+document.readyState);out.push('docs='+all.length);var fr=document.querySelectorAll('frame,iframe');for(var i=0;i<fr.length&&i<4;i++)out.push('frame:'+(fr[i].getAttribute('src')||'').substring(0,40));" +
+    "var n=0;all.forEach(function(d){if(!d){out.push('frame:blocked');return;}var l=d.querySelectorAll('input,button');for(var i=0;i<l.length&&n<12;i++,n++){var e=l[i];out.push((e.tagName=='BUTTON'?'button':(e.type||'text'))+'#'+(e.id||'')+'.'+(e.name||''));}});" +
+    "out.push('text='+((document.body&&document.body.innerText)||'').trim().length);return out.join(' ');})()"
 
 /** Makes the page use its normal light colours even if the phone is in dark mode. */
 internal const val FORCE_LIGHT =
