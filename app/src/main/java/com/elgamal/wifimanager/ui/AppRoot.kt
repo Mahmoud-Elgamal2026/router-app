@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -55,6 +56,27 @@ fun AppRoot(vm: MainViewModel, startRoute: String?) {
     val current = entry?.destination?.route
     val go: (String) -> Unit = { r -> nav.navigate(r) }
     val back: () -> Unit = { nav.popBackStack() }
+
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var crash by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(com.elgamal.wifimanager.app.CrashLog.read(ctx)) }
+    crash?.let { text ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {},
+            title = { Text(t("التطبيق قفل المرة اللي فاتت", "The app closed unexpectedly last time")) },
+            text = { Text(t("اضغط «انسخ التفاصيل» وابعتهالي في الشات عشان أعرف السبب وأصلّحه. مفيهاش باسوردات.", "Tap \"Copy details\" and send them in the chat so the cause can be fixed. They contain no passwords.")) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", text))
+                    android.widget.Toast.makeText(ctx, t("اتنسخ، الصقه في الشات", "Copied, paste it in the chat"), android.widget.Toast.LENGTH_LONG).show()
+                    com.elgamal.wifimanager.app.CrashLog.clear(ctx); crash = null
+                }) { Text(t("انسخ التفاصيل", "Copy details")) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { com.elgamal.wifimanager.app.CrashLog.clear(ctx); crash = null }) { Text(t("مش دلوقتي", "Not now")) }
+            }
+        )
+    }
 
     LaunchedEffect(startRoute) { if (!startRoute.isNullOrBlank() && startRoute != "wifi") nav.navigate(startRoute) }
 

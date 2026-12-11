@@ -68,6 +68,45 @@ private const val BLANK_CHECK =
     "(function(){var b=document.body;if(!b)return 'blank';var f=document.getElementsByTagName('frame').length+document.getElementsByTagName('iframe').length;" +
     "return (b.innerText.trim().length==0&&b.children.length==0&&f==0)?'blank':'ok';})()"
 
+/** Details typed on the Router screen for the one automatic sign-in on the router's own page. Kept in memory only. */
+object PendingLogin {
+    var user: String = ""
+    var pass: String = ""
+    var remember: Boolean = false
+    fun clear() { user = ""; pass = "" }
+}
+
+/**
+ * Fills the router's own login form and presses its login button, so the router's own script does the sign-in
+ * (whatever hashing or encryption this firmware uses). Returns: clicked, submitted, nofield or nobutton.
+ */
+private fun loginScript(user: String, pass: String): String {
+    val u = org.json.JSONObject.quote(user)
+    val pw = org.json.JSONObject.quote(pass)
+    return """
+(function(u,p){
+ function vis(e){return !!e && !e.disabled && (e.offsetWidth>0||e.offsetHeight>0||e.getClientRects().length>0);}
+ var d=document;
+ var pw=d.getElementById('Frm_Password'); if(!vis(pw)){pw=null;var ps=d.querySelectorAll('input[type=password]');for(var i=0;i<ps.length;i++){if(vis(ps[i])){pw=ps[i];break;}}}
+ if(!pw) return 'nofield';
+ var us=d.getElementById('Frm_Username'); if(!vis(us)){us=null;var ins=d.querySelectorAll('input[type=text],input[type=email],input:not([type])');for(var j=0;j<ins.length;j++){if(vis(ins[j])){us=ins[j];break;}}}
+ function setv(e,v){try{var ds=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');ds.set.call(e,v);}catch(x){e.value=v;}
+  ['input','change','keyup','blur'].forEach(function(n){try{e.dispatchEvent(new Event(n,{bubbles:true}));}catch(x){}});}
+ if(us) setv(us,u); setv(pw,p);
+ var b=d.getElementById('LoginId'); if(!vis(b)){b=null;var bs=d.querySelectorAll('input[type=submit],input[type=button],button,a');
+  for(var k=0;k<bs.length;k++){var t=((bs[k].value||'')+' '+(bs[k].innerText||'')).toLowerCase();if(vis(bs[k])&&/log ?in|sign ?in|دخول|تسجيل/.test(t)){b=bs[k];break;}}}
+ if(b){b.click();return 'clicked';}
+ if(pw.form){pw.form.submit();return 'submitted';}
+ return 'nobutton';
+})($u,$pw)
+""".trimIndent()
+}
+
+private suspend fun WebView.js(script: String): String? = kotlinx.coroutines.suspendCancellableCoroutine { c ->
+    try { evaluateJavascript(script) { r -> if (c.isActive) c.resumeWith(Result.success(r?.trim('"'))) } }
+    catch (e: Exception) { if (c.isActive) c.resumeWith(Result.success(null)) }
+}
+
 /** Values the router page should be filled with; set by the Router screen before opening the page. */
 object PendingWrite {
     var title: String = ""
@@ -93,6 +132,40 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
     var slow by remember { mutableStateOf(false) }
     var softwareDraw by remember { mutableStateOf(false) }
     var viewKey by remember { mutableIntStateOf(0) }
+    var crashes by remember { mutableIntStateOf(0) }
+    val auto = task == "autologin"
+    var autoTried by remember { mutableStateOf(false) }
+    var autoState by remember { mutableStateOf(if (auto) "working" else "") }
+    fun startAutoLogin(view: WebView) {
+        if (!auto || autoTried || PendingLogin.pass.isEmpty()) return
+        autoTried = true
+        scope.launch {
+            var res: String? = null
+            // The login page builds its form with script, so wait for the password box to appear.
+            for (i in 0 until 12) {
+                res = view.js(loginScript(PendingLogin.user, PendingLogin.pass))
+                if (res == "clicked" || res == "submitted" || res == "nobutton") break
+                delay(800)
+            }
+            if (res != "clicked" && res != "submitted") { autoState = "nofield"; return@launch }
+            for (wait in listOf(2500L, 3000L, 4000L, 5000L)) {
+                delay(wait)
+                val ok = profile != null && runCatching { vm.wa.routers.useBrowserSession(profile) }.getOrDefault(false)
+                if (ok) {
+                    val l = vm.link.value
+                    runCatching {
+                        vm.wa.routers.saveProfile(profile!!.label, com.elgamal.wifimanager.router.RouterKind.valueOf(profile.adapterId), profile.host,
+                            PendingLogin.user, if (PendingLogin.remember) PendingLogin.pass else null, PendingLogin.remember, l, profile.id)
+                    }
+                    PendingLogin.clear()
+                    autoState = "ok"
+                    vm.refreshRouter(); back()
+                    return@launch
+                }
+            }
+            autoState = "failed"
+        }
+    }
     val openInBrowser = {
         runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(base))) }
         Unit
@@ -113,6 +186,11 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
         }
     }
     val hint = when {
+        auto -> when (autoState) {
+            "nofield" -> t("ما لقيتش خانة الباسورد في صفحة الراوتر. اكتبه فيها بنفسك، وبعد ما تدخل اضغط «تم، سجلت دخول».", "Couldn't find the password box on the router page. Type it there yourself, then tap \"Done, I'm signed in\".")
+            "failed" -> t("كتبت الباسورد في صفحة الراوتر ودوست دخول، بس الراوتر ما دخلش. بص على الصفحة تحت: لو مكتوب إن الباسورد غلط، اكتبه صح فيها بنفسك، وبعد ما تدخل اضغط «تم، سجلت دخول».", "I typed the password on the router page and pressed login, but it didn't sign in. Look at the page below: if it says the password is wrong, type it there yourself, then tap \"Done, I'm signed in\".")
+            else -> t("بدخل بالباسورد اللي كتبته في صفحة الراوتر نفسها، استنى ثواني...", "Signing in with your password on the router's own page, a few seconds...")
+        }
         task == "login" -> t("سجّل دخول عادي في صفحة الراوتر (كلمة السر اللي على ضهر الراوتر). بعدها اضغط «تم».", "Sign in on the router page as usual (password from the router's sticker). Then tap \"Done\".")
         task?.startsWith("channel:") == true -> t("افتح من قايمة الراوتر: الشبكة ← WLAN ← إعدادات متقدمة (أو Basic)، وبعدين اضغط «املا الخانات» وبعدها زرار «تطبيق» في صفحة الراوتر.", "In the router menu open Network → WLAN → Advanced (or Basic), then tap \"Fill fields\" and press the router's own Apply.")
         task?.startsWith("block:") == true -> t("افتح من قايمة الراوتر: الأمان ← فلتر MAC (أو Parental Control)، اختار إضافة، وبعدين اضغط «املا الخانات» وبعدها «تطبيق» في صفحة الراوتر.", "In the router menu open Security → MAC Filter (or Parental Control), choose Add, then tap \"Fill fields\" and press the router's Apply.")
@@ -127,7 +205,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
         if (hint != null) AppCard {
             Text(hint, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                if (task == "login") PrimaryButton(t("تم، سجلت دخول", "Done, I'm signed in")) {
+                if (task == "login" || auto) PrimaryButton(t("تم، سجلت دخول", "Done, I'm signed in")) {
                     scope.launch {
                         val ok = profile != null && vm.wa.routers.useBrowserSession(profile)
                         if (ok) { vm.refreshRouter(); back() } else note = "x"
@@ -161,18 +239,25 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
             key(viewKey) {
                 AndroidView(
                     factory = { c ->
-                        WebView(c).apply {
+                        val wv = try { WebView(c) } catch (e: Throwable) {
+                            // No working WebView on this phone (missing or updating): show the error card instead of closing the app.
+                            problem = Problem.ERROR; detail = "WebView: ${e.javaClass.simpleName}"; loading = false
+                            return@AndroidView android.widget.FrameLayout(c)
+                        }
+                        wv.apply {
                             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                             // The app theme is dark; without these some phones (HyperOS/MIUI) paint the page black.
                             setBackgroundColor(android.graphics.Color.WHITE)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) isForceDarkAllowed = false
-                            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-                                WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
-                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                @Suppress("DEPRECATION")
-                                settings.forceDark = WebSettings.FORCE_DARK_OFF
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching { isForceDarkAllowed = false }
+                            runCatching {
+                                if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                                    WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
+                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    @Suppress("DEPRECATION")
+                                    settings.forceDark = WebSettings.FORCE_DARK_OFF
+                                }
                             }
-                            setLayerType(if (softwareDraw) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE, null)
+                            if (softwareDraw) setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.javaScriptCanOpenWindowsAutomatically = true
@@ -182,8 +267,10 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                             settings.displayZoomControls = false
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            runCatching {
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            }
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) { if (newProgress >= 100) loading = false }
                             }
@@ -193,7 +280,8 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                 }
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     loading = false; slow = false
-                                    CookieManager.getInstance().flush()
+                                    runCatching { CookieManager.getInstance().flush() }
+                                    if (view != null) startAutoLogin(view)
                                     // A page that "finished" but has nothing in it is the black/blank case: say so.
                                     view?.evaluateJavascript(BLANK_CHECK) { r ->
                                         if (r?.trim('"') == "blank" && problem == null) problem = Problem.BLANK
@@ -214,19 +302,22 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                     }
                                 }
                                 override fun onRenderProcessGone(view: WebView?, detail2: RenderProcessGoneDetail?): Boolean {
-                                    // The page engine crashed: drop this WebView and build a fresh one instead of crashing the app.
+                                    // The page engine crashed: take this WebView out and build a fresh one (twice at most) instead of closing the app.
+                                    runCatching { (view?.parent as? ViewGroup)?.removeView(view) }
+                                    runCatching { view?.destroy() }
                                     web = null
                                     problem = Problem.CRASHED
-                                    viewKey++
+                                    crashes++
+                                    if (crashes <= 2) { softwareDraw = true; viewKey++ }
                                     return true
                                 }
                             }
-                            loadUrl(base)
+                            runCatching { loadUrl(base) }
                             web = this
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
-                    onRelease = { it.stopLoading(); it.destroy() }
+                    onRelease = { v -> if (v is WebView) runCatching { v.stopLoading(); v.destroy() } }
                 )
             }
             val shown = problem ?: if (slow) Problem.SLOW else null

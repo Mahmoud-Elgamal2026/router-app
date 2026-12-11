@@ -428,6 +428,16 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton(t("دخول", "Sign in"), enabled = pass.isNotEmpty() && user.isNotBlank() && !state.busy) {
+                if (p.adapterId == RouterKind.ZTE_H188A.name || p.adapterId == RouterKind.ZTE_GENERIC.name) {
+                    // ZTE firmware changes how its login page scrambles the password, so let the router's own page sign in.
+                    if (user.trim() != p.username) {
+                        vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, user.trim(), saved, saved != null, link, p.id)
+                        vm.wa.routers.reset()
+                    }
+                    PendingLogin.user = user.trim(); PendingLogin.pass = pass; PendingLogin.remember = rememberMe
+                    go("routerweb/autologin")
+                    return@PrimaryButton
+                }
                 vm.routerRun { s ->
                     val prof = if (user.trim() != p.username) vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, user.trim(), saved, saved != null, link, p.id).also { vm.wa.routers.reset() } else p
                     vm.wa.routers.login(prof, pass)
