@@ -362,7 +362,12 @@ if ok_late:
                 scroll_down()
             shot("guest-started"); crash_gate("guest start")
             txt = all_text(dump())
-            check("guest network opens with a timer", ok and ("بتتقفل لوحدها" in txt or "Turns off by itself" in txt or "شغالة" in txt or "On" in txt), txt[:200])
+            # with direct changes off, the app opens the router's own page for the user to press Apply
+            check("guest network opens the router page to apply", ok and ("املا الخانات" in txt or "Fill in" in txt), txt[:200])
+            back(2); ensure_app(); tab("router"); time.sleep(2)
+            txt = ""
+            for _ in range(8): txt += all_text(dump()); scroll_down()
+            check("guest card shows the timer (page mode)", "بتتقفل لوحدها" in txt or "Turns off by itself" in txt, txt[-300:])
             ensure_app()
     scroll_top()
     # same again with "change settings directly from the app" on
@@ -385,8 +390,11 @@ if ok_late:
     scroll_top(); tab("router"); time.sleep(1.5)
     if sign_in("Test-Pass-123", True, "login-direct-writes"):
         for _ in range(6):
-            if find(["افتح شبكة ضيوف", "Open guest network"]): break
+            if find(["افتح شبكة ضيوف", "Open guest network", "اقفلها دلوقتي", "Turn off now"]): break
             scroll_down()
+        # a guest network from the step before is still on: turn it off first, then open it again directly
+        if tap_words(["اقفلها دلوقتي", "Turn off now"], 3):
+            check("guest turn off now shows the open button again", find(["افتح شبكة ضيوف", "Open guest network"]) is not None)
         if tap_words(["افتح شبكة ضيوف", "Open guest network"], 2):
             b = [x for x in dump() if x.clickable and x.label.strip() in ("افتح", "Open")]
             if b: tap(b[0], 5)
