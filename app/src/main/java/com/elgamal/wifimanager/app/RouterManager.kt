@@ -121,9 +121,6 @@ class RouterManager(private val context: Context, private val store: Store) {
         // ZTE routers keep one admin session: a background sign-in would throw out the one the user is using
         // (in the app or in a browser), and repeated tries can lock sign-in. Only use a session that is already open.
         if (kind == RouterKind.ZTE_H188A || kind == RouterKind.ZTE_GENERIC) return null
-        // ZTE routers keep one admin session: a background sign-in would throw out the one the user is using
-        // (in the app or in a browser), and repeated tries can lock sign-in. Only use a session that is already open.
-        if (kind == RouterKind.ZTE_H188A || kind == RouterKind.ZTE_GENERIC) return null
         val a = RouterDetector.create(kind, p.host, store.settings.value.experimentalWrites)
         return try {
             mutex.withLock { a.login(p.username, pass) }
