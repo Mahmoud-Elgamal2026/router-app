@@ -11,6 +11,12 @@ adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
+# Let the emulator finish starting so system apps don't show "isn't responding" boxes over ours.
+for i in $(seq 1 60); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ] && break; sleep 5; done
+adb shell settings put global hide_error_dialogs 1
+adb shell settings put global anr_show_background 0
+adb shell input keyevent 82
+sleep 90
 adb install -r -g app/build/outputs/apk/release/app-release.apk || { echo "INSTALL FAILED"; exit 1; }
 adb shell getprop ro.build.version.release
 adb shell dumpsys package com.google.android.webview | grep -m1 versionName || true
