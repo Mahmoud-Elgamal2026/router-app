@@ -169,10 +169,48 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
             SecondaryButton(t("اختار الأجهزة والمعاد", "Pick devices and time")) { bedtime = true }
         }
 
+        // Online now = what answers on the network (plus what the router says is connected); offline = everything
+        // that was connected before (router list or this app's history) but isn't now.
+        val onlineMacs = list.mapNotNull { Mac.normalize(it.mac) }.toSet()
+        val onlineIps = list.map { it.ip }.toSet()
+        val offline = LinkedHashMap<String, Triple<String, String?, Long>>() // key -> name, mac, lastSeen
+        router.devices.filter { !it.active }.forEach { r ->
+            val m = Mac.normalize(r.mac) ?: return@forEach
+            if (m in onlineMacs) return@forEach
+            offline[m] = Triple(nameOf(m, r.name), m, known.firstOrNull { it.key == m }?.lastSeen ?: 0L)
+        }
+        known.forEach { k ->
+            val m = Mac.normalize(k.mac ?: k.key)
+            val key = m ?: k.key
+            if (key in offline || (m != null && m in onlineMacs) || (m == null && k.ip in onlineIps)) return@forEach
+            if (router.devices.any { it.active && Mac.normalize(it.mac) == m && m != null }) return@forEach
+            offline[key] = Triple(k.customName ?: k.lastName ?: k.vendor ?: k.ip ?: key, m, k.lastSeen)
+        }
+        if (list.isNotEmpty() || offline.isNotEmpty()) Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill(t("🟢 ${list.size} أونلاين", "🟢 ${list.size} online"), androidx.compose.ui.graphics.Color(0xFF1E8E3E))
+            Pill(t("⚪ ${offline.size} أوفلاين", "⚪ ${offline.size} offline"), MaterialTheme.colorScheme.outline)
+        }
+        if (list.isNotEmpty()) Text(t("أونلاين دلوقتي", "Online now"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontWeight = FontWeight.Bold)
         list.forEach { d ->
             val unknown = !d.isSelf && !d.isGateway && !d.blocked && d.customName == null && known.firstOrNull { it.key == d.key }?.trusted != true
             DeviceRow(d, unknown, onRename = { renaming = d },
                 onBlock = { if (canBlock && d.mac != null) blockAsk = d else go("device/${d.key}") }) { go("device/${d.key}") }
+        }
+        if (offline.isNotEmpty()) {
+            Text(t("أوفلاين (اتوصلوا قبل كده ومش متصلين دلوقتي)", "Offline (connected before, not now)"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontWeight = FontWeight.Bold)
+            val fmt = remember { java.text.SimpleDateFormat("d/M HH:mm", java.util.Locale.getDefault()) }
+            offline.values.sortedByDescending { it.third }.take(60).forEach { (name, mac, seen) ->
+                AppCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(name, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(listOfNotNull(mac, if (seen > 0) t("آخر ظهور ", "last seen ") + fmt.format(java.util.Date(seen)) else null).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Pill(t("أوفلاين", "offline"), MaterialTheme.colorScheme.outline)
+                    }
+                }
+            }
         }
         renaming?.let { d ->
             RenameDeviceDialog(vm, d.key, d.customName ?: d.bestName ?: "", d.ip, d.mac) { renaming = null }
