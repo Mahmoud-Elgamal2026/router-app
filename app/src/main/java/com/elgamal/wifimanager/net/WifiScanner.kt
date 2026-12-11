@@ -20,9 +20,12 @@ enum class SecurityLevel { OPEN, WEP, WPA_TKIP, WPA2, WPA3 }
 class WifiScanner(private val context: Context) {
     private val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
 
+    suspend fun scan(): List<AccessPoint> = scanFresh() ?: cachedResults()
+
+    /** Runs a new scan; null when Android refused or throttled it (about 4 scans per 2 minutes). */
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
-    suspend fun scan(): List<AccessPoint> {
+    suspend fun scanFresh(): List<AccessPoint>? {
         val fresh = withTimeoutOrNull(8000) {
             suspendCancellableCoroutine<Boolean> { cont ->
                 val receiver = object : BroadcastReceiver() {
@@ -43,7 +46,7 @@ class WifiScanner(private val context: Context) {
                 }
             }
         }
-        return cachedResults()
+        return if (fresh == true) cachedResults() else null
     }
 
     @SuppressLint("MissingPermission")

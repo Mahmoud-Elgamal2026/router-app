@@ -2,6 +2,15 @@
 
 package com.elgamal.wifimanager.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PhotoCamera
+import com.elgamal.wifimanager.core.LabelInfo
+import com.elgamal.wifimanager.net.LabelScanner
+import java.io.File
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -42,6 +51,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -113,6 +124,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
     var editWifi by remember { mutableStateOf<WifiConfig?>(null) }
     var guestDialog by remember { mutableStateOf(false) }
     var restore by remember { mutableStateOf(false) }
+    val loginFocus = remember { FocusRequester() }
 
     LaunchedEffect(link.ssid, link.gateway) { if (link.isWifi) vm.wa.routers.autoSelect(link) }
     val active = routers.firstOrNull { it.id == settings.activeRouterId } ?: routers.firstOrNull()
@@ -139,14 +151,15 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                 Text(routerErrorText(e), color = Danger, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { showLog = !showLog }) { Text(t("سجل المحاولات", "Attempts log")) }
-                    TextButton(onClick = { adapter?.let { copy(ctx, it.log.report("Router app ${active.label} ${active.host}")) } }) { Text(t("انسخ التقرير", "Copy report")) }
+                    TextButton(onClick = { adapter?.let { copy(ctx, it.log.report("My Router app ${active.label} ${active.host}")) } }) { Text(t("انسخ التقرير", "Copy report")) }
                 }
             }
         }
         state.message?.let { AppCard { Text(if (it == "OK") t("تم.", "Done.") else it, color = Good) } }
 
         if (!loggedIn) {
-            LoginCard(vm, active, go)
+            LoginCard(vm, active, go, loginFocus)
+            GuestNetworkCard(vm, go, onLogin = { runCatching { loginFocus.requestFocus() } }, onOpen = null)
         } else {
             GradientHeader {
                 Text(state.info?.model ?: active.label, color = androidx.compose.ui.graphics.Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -174,8 +187,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
             if (state.wifi.isEmpty()) AppCard { Text(t("ما قدرتش أقرا إعدادات الواي فاي من النسخة دي. تقدر تغيّرها من «صفحة الراوتر».", "Couldn't read Wi-Fi settings on this firmware. You can change them on the router page.")) }
             state.wifi.forEach { w -> WifiCard(w) { editWifi = w } }
 
-            SectionTitle(t("شبكة الضيوف", "Guest network"))
-            GuestCard(vm, active) { guestDialog = true }
+            GuestNetworkCard(vm, go, onLogin = {}, onOpen = { guestDialog = true })
 
             SectionTitle(t("الأجهزة المتصلة (${state.devices.size})", "Connected devices (${state.devices.size})"))
             AppCard {
@@ -202,7 +214,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                 SecondaryButton(t("صدّر ملف تشخيص (من غير كلمات سر)", "Export diagnostic file (no passwords)"), Modifier.fillMaxWidth()) {
                     scope.launch {
                         val a = adapter ?: return@launch
-                        val f = DiagnosticExport.export(ctx, a, "Router app ${state.info?.model ?: ""} ${state.info?.firmware ?: ""}")
+                        val f = DiagnosticExport.export(ctx, a, "My Router app ${state.info?.model ?: ""} ${state.info?.firmware ?: ""}")
                         val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
                         ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                             type = "application/zip"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -222,7 +234,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
         }
 
         if (showLog && adapter != null) AppCard {
-            val report = adapter.log.report("Router app · ${active.label} · ${active.host}")
+            val report = adapter.log.report("My Router app · ${active.label} · ${active.host}")
             Text(report, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
             TextButton(onClick = { copy(ctx, report) }) { Text(t("انسخ التقرير", "Copy report")) }
         }
@@ -309,29 +321,70 @@ private fun RouterSetup(vm: MainViewModel, existing: RouterProfile?, onDone: () 
 }
 
 @Composable
-private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit) {
+private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit, focus: FocusRequester) {
     val saved = remember(p.id, p.encPassword) { vm.wa.routers.savedPassword(p) }
     var pass by remember(p.id) { mutableStateOf(saved ?: "") }
+    var user by remember(p.id) { mutableStateOf(p.username) }
     var show by remember { mutableStateOf(false) }
-    var remember by remember(p.id) { mutableStateOf(saved != null) }
+    var rememberMe by remember(p.id) { mutableStateOf(saved != null) }
+    var fromLabel by remember(p.id) { mutableStateOf<String?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanResult by remember { mutableStateOf<LabelInfo?>(null) }
+    var scanError by remember { mutableStateOf(false) }
     val state by vm.router.collectAsState()
     val link by vm.link.collectAsState()
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    fun read(uri: Uri, deleteAfter: File?) {
+        scanning = true; scanError = false
+        scope.launch {
+            val r = runCatching { LabelScanner.scan(ctx, uri) }.getOrNull()
+            deleteAfter?.delete() // the photo is never kept
+            scanning = false
+            if (r == null || r.isEmpty) scanError = true else scanResult = r
+        }
+    }
+    val photoFile = remember { File(File(ctx.cacheDir, "scan").apply { mkdirs() }, "label.jpg") }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) read(FileProvider.getUriForFile(ctx, ctx.packageName + ".files", photoFile), photoFile) else photoFile.delete()
+    }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) read(uri, null) }
+
     AppCard {
         Text(t("تسجيل الدخول للراوتر", "Sign in to the router"), fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text(t("المطلوب كلمة سر صفحة الراوتر، مكتوبة على الاستيكر تحت الراوتر جنب «Password» أو «كلمة المرور». مش كلمة سر الواي فاي.",
-            "Use the router page password from the sticker under the router (next to \"Password\"). Not the Wi-Fi password."),
+        Text(t("المطلوب بيانات صفحة الراوتر اللي على الاستيكر في ظهر الراوتر، مش كلمة سر الواي فاي. صوّر الاستيكر والتطبيق يقراه.",
+            "Use the router page login from the sticker on the back of the router, not the Wi-Fi password. Photograph the sticker and the app reads it."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(pass, { pass = it }, label = { Text(t("كلمة سر الراوتر", "Router password")) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton(if (scanning) t("بقرا...", "Reading...") else t("صوّر ظهر الراوتر", "Scan router label"), enabled = !scanning, icon = Icons.Filled.PhotoCamera) {
+                camera.launch(FileProvider.getUriForFile(ctx, ctx.packageName + ".files", photoFile))
+            }
+            SecondaryButton(t("من الصور", "From photos"), enabled = !scanning, icon = Icons.Filled.Image) {
+                gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+        }
+        if (scanError) Text(t("ما قدرتش أقرا البيانات. قرّب الموبايل من الاستيكر ونوّر كويس، أو اكتبها بإيدك.",
+            "Couldn't read the details. Hold the phone closer with good light, or type them in."), color = Warn, style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(user, { user = it }, label = { Text(t("اسم المستخدم", "Username")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(pass, { pass = it; fromLabel = null }, label = { Text(t("كلمة سر الراوتر", "Router password")) }, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(focus),
             visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = { IconButton(onClick = { show = !show }) { Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, null) } })
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(remember, { remember = it }); Text(t("افتكرني (كلمة السر بتتحفظ مشفّرة على الموبايل بس)", "Remember me (stored encrypted on this phone only)"), style = MaterialTheme.typography.bodySmall)
+            Checkbox(rememberMe, { rememberMe = it }); Text(t("افتكرني (كلمة السر بتتحفظ مشفّرة على الموبايل بس)", "Remember me (stored encrypted on this phone only)"), style = MaterialTheme.typography.bodySmall)
+        }
+        if (fromLabel != null && fromLabel == pass && state.error?.reason == FailReason.WRONG_PASSWORD) {
+            Text(t("كلمة السر اللي على الاستيكر ما نفعتش، فغالبًا اتغيّرت قبل كده. اكتب كلمة السر اللي غيّرتها، أو ادخل من «صفحة الراوتر». لو نسيتها خالص، الحل ضبط المصنع من زرار Reset في ظهر الراوتر، وده بيمسح إعدادات النت وممكن تحتاج WE يرجّعوها.",
+                "The sticker password didn't work, so it was probably changed. Type the password you set, or use the router page. If you've forgotten it, the only way is a factory reset with the Reset button on the back, which erases the internet settings."),
+                color = Danger, style = MaterialTheme.typography.bodySmall)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton(t("دخول", "Sign in"), enabled = pass.isNotEmpty() && !state.busy) {
+            PrimaryButton(t("دخول", "Sign in"), enabled = pass.isNotEmpty() && user.isNotBlank() && !state.busy) {
                 vm.routerRun { s ->
-                    vm.wa.routers.login(p, pass)
-                    vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, p.username, if (remember) pass else null, remember, link, p.id)
+                    val prof = if (user.trim() != p.username) vm.wa.routers.saveProfile(p.label, RouterKind.valueOf(p.adapterId), p.host, user.trim(), saved, saved != null, link, p.id).also { vm.wa.routers.reset() } else p
+                    vm.wa.routers.login(prof, pass)
+                    vm.wa.routers.saveProfile(prof.label, RouterKind.valueOf(prof.adapterId), prof.host, prof.username, if (rememberMe) pass else null, rememberMe, link, prof.id)
                     s
                 }.invokeOnCompletion { vm.refreshRouter() }
             }
@@ -339,6 +392,35 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit)
         }
         Text(t("لو الدخول من التطبيق ما نفعش مع نسخة راوترك، ادخل من «صفحة الراوتر» وهكمل أنا من جلستك.", "If the app's sign-in doesn't work with your firmware, sign in on the router page and the app continues from that session."),
             style = MaterialTheme.typography.bodySmall)
+    }
+
+    scanResult?.let { r ->
+        var su by remember(r) { mutableStateOf(r.username ?: "") }
+        var sp by remember(r) { mutableStateOf(r.password ?: "") }
+        AlertDialog(onDismissRequest = { scanResult = null }, title = { Text(t("اللي قريته من الاستيكر", "Read from the label")) },
+            text = {
+                Column {
+                    Text(t("راجع الحروف، الكاميرا ممكن تلخبط بين 0 وO أو 1 وl.", "Check the characters; the camera can mix up 0/O or 1/l."), style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(su, { su = it }, label = { Text(t("اسم المستخدم", "Username")) }, singleLine = true)
+                    OutlinedTextField(sp, { sp = it }, label = { Text(t("كلمة سر الراوتر", "Router password")) }, singleLine = true)
+                    if (r.password == null) Text(t("ما لقيتش كلمة سر صفحة الراوتر على الاستيكر.", "No router page password found on the label."), color = Warn, style = MaterialTheme.typography.bodySmall)
+                    if (r.ssid != null || r.wifiKey != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(t("الواي فاي الأصلي من المصنع (ممكن يكون اتغيّر):", "Factory Wi-Fi (may have been changed):"), fontWeight = FontWeight.Medium)
+                        r.ssid?.let { Text(t("اسم الشبكة: ", "Network: ") + it, fontFamily = FontFamily.Monospace) }
+                        r.wifiKey?.let { Text(t("كلمة السر: ", "Password: ") + it, fontFamily = FontFamily.Monospace) }
+                    }
+                    r.address?.let { Text(t("عنوان الراوتر: ", "Router address: ") + it, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                Button(enabled = sp.isNotBlank() || su.isNotBlank(), onClick = {
+                    if (su.isNotBlank()) user = su.trim()
+                    if (sp.isNotBlank()) { pass = sp.trim(); fromLabel = pass }
+                    scanResult = null
+                }) { Text(t("استخدم", "Use")) }
+            },
+            dismissButton = { TextButton(onClick = { scanResult = null }) { Text(t("إلغاء", "Cancel")) } })
     }
 }
 
@@ -449,27 +531,6 @@ private fun WifiEditDialog(vm: MainViewModel, p: RouterProfile, w: WifiConfig, g
             }) { Text(t("حفظ", "Save")) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(t("إلغاء", "Cancel")) } })
-}
-
-@Composable
-private fun GuestCard(vm: MainViewModel, p: RouterProfile, onStart: () -> Unit) {
-    val g by vm.store.guest.collectAsState()
-    val active = g?.takeIf { !it.closed && it.routerId == p.id && it.expiresAt > System.currentTimeMillis() }
-    AppCard {
-        if (active != null) {
-            val left = ((active.expiresAt - System.currentTimeMillis()) / 60000).coerceAtLeast(0)
-            Text(active.ssid, fontWeight = FontWeight.Bold)
-            Text(t("كلمة السر: ", "Password: ") + (SecretBox.decrypt(active.encPassword) ?: "—"), fontFamily = FontFamily.Monospace)
-            Text(t("بتنتهي بعد ${left / 60} ساعة و${left % 60} دقيقة", "Expires in ${left / 60} h ${left % 60} min"), color = Warn)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton(t("وقّف دلوقتي", "End now")) { vm.store.setGuest(active.copy(expiresAt = System.currentTimeMillis() - 1)); com.elgamal.wifimanager.work.Scheduler.apply(vm.wa, vm.store.settings.value) }
-            }
-        } else {
-            Text(t("افتح شبكة ضيوف بضغطة، بكلمة سر جديدة بتنتهي لوحدها بعد كام ساعة. ضيوفك ما يعرفوش كلمة سر شبكتك الأساسية.", "Open a guest network in one tap with a new password that expires after a few hours. Guests never learn your main password."))
-            Spacer(Modifier.height(6.dp))
-            PrimaryButton(t("افتح شبكة ضيوف", "Open guest network")) { onStart() }
-        }
-    }
 }
 
 @Composable

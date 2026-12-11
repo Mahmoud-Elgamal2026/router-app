@@ -60,5 +60,5 @@ jobs:
           files: out/Router.apk
           overwrite_files: true
           make_latest: true
-          name: "راوتر v${{ steps.ver.outputs.name }}"
+          name: "راوتري v${{ steps.ver.outputs.name }}"
           body: "حمّل Router.apk من تحت وافتحه على الموبايل عشان تسطّبه."

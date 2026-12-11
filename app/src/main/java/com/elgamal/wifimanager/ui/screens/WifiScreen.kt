@@ -71,7 +71,7 @@ fun WifiScreen(vm: MainViewModel, go: (String) -> Unit) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { vm.refreshAps() }
 
-    SubScreen(t("راوتر", "Router"), null, actions = { IconButton(onClick = { vm.refreshAps() }) { Icon(Icons.Filled.Refresh, t("تحديث", "Refresh")) } }) {
+    SubScreen(t("راوتري", "My Router"), null, actions = { IconButton(onClick = { vm.refreshAps() }) { Icon(Icons.Filled.Refresh, t("تحديث", "Refresh")) } }) {
         GradientHeader {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Wifi, null, tint = Color.White, modifier = Modifier.size(34.dp))
@@ -135,6 +135,8 @@ fun WifiScreen(vm: MainViewModel, go: (String) -> Unit) {
             val groups = vm.accessPointsOfMyNetwork()
             InfoRow(t("أجهزة البث (راوتر + أكسس بوينت) لشبكتك", "Access points on your network"), if (groups.isNotEmpty()) groups.size.toString() else null)
         }
+
+        GuestNetworkCard(vm, go, onLogin = { go("router") }, onOpen = { go("router") })
 
         SectionTitle(t("أدوات", "Tools"))
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {

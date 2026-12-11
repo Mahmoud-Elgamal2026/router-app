@@ -35,7 +35,7 @@ import com.elgamal.wifimanager.ui.screens.RouterScreen
 import com.elgamal.wifimanager.ui.screens.RouterWebScreen
 import com.elgamal.wifimanager.ui.screens.SettingsScreen
 import com.elgamal.wifimanager.ui.screens.SpeedScreen
-import com.elgamal.wifimanager.ui.screens.SurveyScreen
+import com.elgamal.wifimanager.ui.screens.WalkSurveyScreen
 import com.elgamal.wifimanager.ui.screens.WifiScreen
 
 private data class Tab(val route: String, val icon: ImageVector, val ar: String, val en: String)
@@ -88,7 +88,7 @@ fun AppRoot(vm: MainViewModel, startRoute: String?) {
             composable("router") { RouterScreen(vm, go) }
             composable("settings") { SettingsScreen(vm, go) }
             composable("channels") { ChannelScreen(vm, back, go) }
-            composable("survey") { SurveyScreen(vm, back) }
+            composable("survey") { WalkSurveyScreen(vm, back) }
             composable("diagnostics") { DiagnosticsScreen(vm, back, go) }
             composable("qr") { GuestQrScreen(vm, back) }
             composable("data") { DataUsageScreen(vm, back) }

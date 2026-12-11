@@ -118,7 +118,7 @@ fun SettingsScreen(vm: MainViewModel, go: (String) -> Unit) {
 
         SectionTitle(t("عن التطبيق", "About"))
         AppCard {
-            Text(t("راوتر 1.0.0", "Router 1.0.0"), fontWeight = FontWeight.Bold)
+            Text(t("راوتري 1.1.0", "My Router 1.1.0"), fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Text(t("حدود أندرويد اللي لازم تعرفها:", "Android limits worth knowing:"), fontWeight = FontWeight.Medium)
             listOf(
@@ -152,7 +152,7 @@ private fun TelegramCard(vm: MainViewModel, s: AppSettings, update: ((AppSetting
                     update { it.copy(telegramTokenEnc = SecretBox.encrypt(token), telegramChatId = chat) }
                 }
                 SecondaryButton(t("رسالة تجربة", "Send test"), enabled = token.isNotBlank() && chat.isNotBlank()) {
-                    scope.launch { result = Notifier.sendTelegram(token, chat, "راوتر: رسالة تجربة ✅ / Router: test message") }
+                    scope.launch { result = Notifier.sendTelegram(token, chat, "راوتري: رسالة تجربة ✅ / My Router: test message") }
                 }
             }
             result?.let { Text(if (it) t("وصلت.", "Delivered.") else t("ما وصلتش. راجع الـ token ورقم المحادثة.", "Not delivered. Check the token and chat id."), color = if (it) Good else Danger) }
