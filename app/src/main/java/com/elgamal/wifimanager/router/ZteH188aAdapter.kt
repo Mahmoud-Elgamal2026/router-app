@@ -4,6 +4,9 @@ import com.elgamal.wifimanager.core.Hashing
 import com.elgamal.wifimanager.core.Mac
 import com.elgamal.wifimanager.core.Xml
 import com.elgamal.wifimanager.core.ZteLogin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * ZTE ZXHN H188A (Telecom Egypt / WE) and close relatives (H188A, H288A, F6600 family).
@@ -29,6 +32,9 @@ private val TUNE_PAGES = listOf(
     "dhcpServer" to "lan_lanconfig_lua.lua",
     "dnsConf" to "dns_dnsconf_lua.lua"
 )
+
+/** One router page at a time for the whole app (screens, polling and background checks share the session). */
+private val PAGE_LOCK = Mutex()
 
 class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) : RouterAdapter {
     override val kind = RouterKind.ZTE_H188A
@@ -147,10 +153,13 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     }
 
     private suspend fun confirmLua(): Boolean {
-        val view = http.get("/?_type=menuView&_tag=statusMgr&Menu3Location=0", ajax)
-        ZteLogin.sessionToken(view.body)?.let { sessionToken = it }
-        val data = http.get("/?_type=menuData&_tag=devmgr_statusmgr_lua.lua&_=${System.currentTimeMillis()}", ajax)
-        ZteLogin.sessionToken(data.body)?.let { sessionToken = it }
+        val (view, data) = PAGE_LOCK.withLock {
+            val v = http.get("/?_type=menuView&_tag=statusMgr&Menu3Location=0", ajax)
+            ZteLogin.sessionToken(v.body)?.let { sessionToken = it }
+            val d = http.get("/?_type=menuData&_tag=devmgr_statusmgr_lua.lua&_=${System.currentTimeMillis()}", ajax)
+            ZteLogin.sessionToken(d.body)?.let { sessionToken = it }
+            v to d
+        }
         val ok = ZteLogin.isDataReply(data.body) ||
             (ZteLogin.isSignedInPage(view.code, view.body) && !ZteLogin.sessionTimedOut(data.body) && !ZteLogin.looksLikeLoginPage(data.body))
         log.add("lua: check session", ok, "view HTTP ${view.code}, data HTTP ${data.code}${Xml.zteError(data.body)?.let { " $it" } ?: ""}")
@@ -213,18 +222,23 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     private suspend fun menuData(view0: String, tag: String, retry: Boolean = true): String {
         // Use the view page this router's own UI opens before this data page, when the app has seen it.
         val view = PageMap.viewFor(tag) ?: view0
-        http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
-        val r = http.get("/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}", ajax)
+        // The router remembers only the last view page opened, so a view and its data page must go out together,
+        // with no other screen of the app opening another view in between (that is what gave SessionTimeout).
+        val r = PAGE_LOCK.withLock {
+            http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
+            http.get("/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}", ajax)
+        }
         val err = Xml.zteError(r.body)
         log.add("read $tag", r.ok && err == null, "HTTP ${r.code}${err?.let { " $it" } ?: ""}")
         if (err != null && err.contains("SessionTimeout", true)) {
-            // Some H188A pages answer SessionTimeout while the session itself is fine. Only call the session over
-            // when the status page says so too; otherwise retry this page once and fail just this page.
-            if (retry && tag != "devmgr_statusmgr_lua.lua" && runCatching { confirmLua() }.getOrDefault(false)) {
-                log.add("session still on", true, tag)
+            // One SessionTimeout is often just another request getting in between: read the page once more.
+            if (retry) {
+                delay(400)
+                log.add("read again", true, tag)
                 return menuData(view, tag, retry = false)
             }
-            if (!retry && runCatching { confirmLua() }.getOrDefault(false)) throw RouterException(FailReason.HTTP_ERROR, "$tag: SessionTimeout")
+            // Twice in a row: the session is over only if the status page says so too; otherwise fail just this page.
+            if (runCatching { confirmLua() }.getOrDefault(false)) throw RouterException(FailReason.HTTP_ERROR, "$tag: SessionTimeout")
             loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED)
         }
         if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code}")
@@ -375,8 +389,10 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
 
     private suspend fun apply(view0: String, tag: String, form: Map<String, String>) {
         val view = PageMap.viewFor(tag) ?: view0
-        http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
-        val r = http.postForm("/?_type=menuData&_tag=$tag", form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }, ajax)
+        val r = PAGE_LOCK.withLock {
+            http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
+            http.postForm("/?_type=menuData&_tag=$tag", form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }, ajax)
+        }
         val err = Xml.zteError(r.body)
         log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: ""}")
         if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code}")
