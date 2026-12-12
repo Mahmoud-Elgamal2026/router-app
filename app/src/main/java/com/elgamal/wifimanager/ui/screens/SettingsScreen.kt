@@ -208,6 +208,7 @@ private fun UpdateCard(vm: MainViewModel) {
     val tOther = t("الملف اللي نزل متوقّع بمفتاح تاني، فمش هيتسطب فوق نسختك.", "The downloaded file is signed with another key, so it won't install over your version.")
     val tOld = t("النسخة اللي نزلت مش أحدث من اللي عندك.", "The downloaded version isn't newer than yours.")
     val tUnread = t("الملف اللي نزل باظ. جرّب تحمّله تاني.", "The download is damaged. Try again.")
+    val tLatest = t("عندك آخر نسخة.", "You have the latest version.")
     val tPerm = t("اسمح لراوتري إنه يسطّب تطبيقات من الشاشة اللي فتحت، وبعدين ارجع واضغط «سطّب» تاني.", "Allow My Router to install apps on the screen that opened, then come back and press Install again.")
 
     fun startInstall(f: java.io.File) {
@@ -236,7 +237,7 @@ private fun UpdateCard(vm: MainViewModel) {
                     scope.launch {
                         val c = Updater.check(ctx); check = c; busy = false
                         when (c) {
-                            is Updater.Check.UpToDate -> msg = true to t("عندك آخر نسخة.", "You have the latest version.")
+                            is Updater.Check.UpToDate -> msg = true to tLatest
                             Updater.Check.BadToken -> msg = false to tBad
                             Updater.Check.NoAccess -> msg = false to tNoAccess
                             is Updater.Check.Failed -> msg = false to tNet
