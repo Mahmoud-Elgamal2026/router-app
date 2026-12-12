@@ -34,6 +34,13 @@ object PageMap {
         }
     }
 
+    /** Records a page the app found by itself inside a view page of the router (names only). */
+    fun put(tag: String, view: String) {
+        if (!Regex("[A-Za-z0-9_.\\-]{1,80}").matches(tag) || !Regex("[A-Za-z0-9_]{1,80}").matches(view)) return
+        val p = prefs() ?: return
+        if (p.getString(tag, null).isNullOrEmpty()) p.edit().putString(tag, view).apply()
+    }
+
     /** The view page the router's own UI opens before reading [tag], if seen. */
     fun viewFor(tag: String): String? = prefs()?.getString(tag, null)?.takeIf { it.isNotEmpty() }
 

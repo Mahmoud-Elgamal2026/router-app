@@ -18,19 +18,22 @@ import kotlinx.coroutines.sync.withLock
  * Writes (SSID, password, guest, block) default to the "page assistant", which fills the router's own
  * page inside the app so the user sees exactly what changes. The native write below is experimental.
  */
-private val TUNE_PAGES = listOf(
-    "wlanBasic" to "wlan_wlansssidconf_lua.lua",
-    "wlanAdvanced" to "wlan_wlanbasicadconf_lua.lua",
-    "wlanWPS" to "wlan_wps_lua.lua",
-    "wlanWPS" to "wlan_wpsconf_lua.lua",
-    "wlanBandSteering" to "wlan_bandsteering_lua.lua",
-    "upnp" to "app_upnp_lua.lua",
-    "upnpConf" to "upnp_upnpconf_lua.lua",
-    "remoteMgr" to "devmgr_remotemgr_lua.lua",
-    "serviceCtrl" to "firewall_svcctrl_lua.lua",
-    "lanMgrIpv4" to "lan_dhcpserver_lua.lua",
-    "dhcpServer" to "lan_lanconfig_lua.lua",
-    "dnsConf" to "dns_dnsconf_lua.lua"
+private val MAC_KEYS = listOf("MACAddress", "MacAddr", "MACAddr", "MAC", "Mac")
+
+/** Kinds of settings pages the optimizer reads. */
+private val TUNE_WANTED = Regex("(?i)wlan|wifi|wps|bandsteer|upnp|remote|wanmgr|acl|svcctrl|dns|dhcp|lan_|firewall|security|channel")
+
+/** The provider's own remote management (TR-069 / CWMP / ACS) is never read for changes or written. */
+private val NEVER_TOUCH = Regex("(?i)tr069|tr-069|cwmp|acs")
+
+/** View page names used by this family of ZTE routers; the app opens each and reads which data pages it uses. */
+private val KNOWN_VIEWS = listOf(
+    "homePage", "localNetStatus", "statusMgr", "accountMgr", "wlanBasic", "wlanAdvanced", "wlanSecurity", "wlanSsid",
+    "wlanSSID", "wlanChannel", "wlanWPS", "wlanWps", "wps", "wlanBandSteering", "bandSteering", "wlanMacFilter",
+    "wlanAccessControl", "macFilter", "accessControl", "parentCtrl", "parentalCtrl", "firewall", "filterCriteria",
+    "upnp", "dns", "dnsMgr", "lanMgr", "lanMgrIpv4", "lanIpv4", "dhcpServer", "lanConfig", "remoteMgr", "serviceCtrl",
+    "portForward", "dmz", "ddns", "alg", "wanStatus", "internetStatus", "ethWanStatus", "dslWanStatus", "wlanGuest",
+    "wlanSchedule", "timeMgr", "sysMgr", "devMgr", "loginTimeoutMgr", "networkDiag"
 )
 
 /** One router page at a time for the whole app (screens, polling and background checks share the session). */
@@ -53,8 +56,9 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         get() = buildSet {
             add(Capability.DEVICES); add(Capability.WIFI_READ); add(Capability.WAN_INFO); add(Capability.FIRMWARE_INFO)
             add(Capability.PAGE_ASSISTANT); add(Capability.REBOOT); add(Capability.FACTORY_RESET)
-            // blocking a device is one entry in the router's MAC filter list and is undone by deleting it, so it's always on
-            add(Capability.BLOCK); add(Capability.PAUSE)
+            // blocking a device is one entry in the router's MAC filter list and is undone by deleting it;
+            // offered unless the router turned out to have no MAC filter page this account can use
+            if (blockSupportState != false) { add(Capability.BLOCK); add(Capability.PAUSE) }
             if (experimentalWrites) { add(Capability.WIFI_WRITE); add(Capability.CHANNEL_WRITE); add(Capability.GUEST) }
             // Per-device speed priority and per-device usage are not offered by the H188A firmware as far as public sources show.
         }
@@ -89,7 +93,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             try {
                 strategy(username, pass, first.body)
                 if (started != epoch) throw RouterException(FailReason.CANCELLED)
-                loggedIn = true
+                loggedIn = true; resetDiscovery()
                 log.add("logged in", true, mode.name)
                 return
             } catch (e: RouterException) {
@@ -215,7 +219,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         }
         log.add("browser session", ok)
         if (ok && started != epoch) { log.add("signed out meanwhile", false); return false }
-        if (ok) { loggedIn = true; mode = Mode.BROWSER }
+        if (ok) { loggedIn = true; mode = Mode.BROWSER; resetDiscovery() }
         return ok
     }
 
@@ -264,40 +268,62 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         requireLogin()
         val out = LinkedHashMap<String, RouterDevice>()
         val ssidNames = HashMap<String, String>()
-        for ((tag, conn) in listOf("accessdev_ssiddev_lua.lua" to Conn.WIFI, "accessdev_landevs_lua.lua" to Conn.LAN)) {
-            val body = try { menuData("localNetStatus", tag) } catch (e: RouterException) {
+        val main = listOf("localNetStatus" to "accessdev_ssiddev_lua.lua", "localNetStatus" to "accessdev_landevs_lua.lua")
+        for ((view, tag) in main) {
+            val body = try { menuData(view, tag) } catch (e: RouterException) {
                 if (e.reason == FailReason.SESSION_EXPIRED) throw e else continue
             }
-            val objs = Xml.parseZteObjects(body)
-            objs["OBJ_WLANAP_ID"]?.forEach { ap ->
-                val id = ap["_InstID"] ?: return@forEach
-                ap["ESSID"]?.let { ssidNames[id] = it }
+            parseDevices(body, if (tag.contains("landev")) Conn.LAN else Conn.WIFI, ssidNames, out)
+        }
+        if (out.isEmpty()) {
+            // The usual device pages gave nothing: wait a moment and try once more, then any page this
+            // router's own UI uses that lists devices.
+            delay(700)
+            for ((view, tag) in main) readQuiet(PageMap.viewFor(tag) ?: view, tag)?.let {
+                parseDevices(it, if (tag.contains("landev")) Conn.LAN else Conn.WIFI, ssidNames, out)
             }
-            val devs = objs["OBJ_ACCESSDEV_ID"] ?: objs.entries.firstOrNull { it.key.contains("ACCESSDEV") }?.value ?: emptyList()
-            for (d in devs) {
-                val mac = Mac.normalize(d["MACAddress"] ?: d["MacAddr"] ?: continue) ?: continue
-                val band = (d["AliasName"] ?: d["WLANName"] ?: d["Interface"] ?: "").lowercase()
-                val c = when {
-                    conn == Conn.LAN -> Conn.LAN
-                    band.contains("5g") || band.contains("ssid5") || band.contains("wlan5") -> Conn.WIFI_5
-                    band.contains("2.4") || band.contains("ssid1") -> Conn.WIFI_24
-                    else -> Conn.WIFI
-                }
-                val rx = (d["RxBytes"] ?: d["BytesReceived"])?.toLongOrNull()
-                val tx = (d["TxBytes"] ?: d["BytesSent"])?.toLongOrNull()
-                out[mac] = RouterDevice(
-                    mac = mac,
-                    ip = d["IPAddress"] ?: d["IPAddr"],
-                    name = (d["HostName"] ?: d["DevName"])?.takeIf { it.isNotBlank() && it != "--" },
-                    conn = c,
-                    active = d["Active"]?.let { it == "1" || it.equals("true", true) } ?: true,
-                    rxBytes = rx, txBytes = tx,
-                    ssid = d["WLANAPInst"]?.let { ssidNames[it] }
-                )
+        }
+        if (out.isEmpty()) {
+            val re = Regex("(?i)accessdev|landev|wlan_status|homepage|hostinfo|dhcp|devinfo|clientlist")
+            val others = PageMap.all().filter { (v, t) -> v.isNotEmpty() && re.containsMatchIn(t) && !NEVER_TOUCH.containsMatchIn(t) && main.none { it.second == t } }
+            for ((view, tag) in others.distinctBy { it.second }.take(8)) readQuiet(view, tag)?.let {
+                parseDevices(it, if (Regex("(?i)lan|eth").containsMatchIn(tag)) Conn.LAN else Conn.WIFI, ssidNames, out)
             }
         }
         if (out.isEmpty()) log.add("devices", false, "no device list found on this firmware")
         return out.values.toList()
+    }
+
+    private fun parseDevices(body: String, conn: Conn, ssidNames: HashMap<String, String>, out: LinkedHashMap<String, RouterDevice>) {
+        val objs = Xml.parseZteObjects(body)
+        objs["OBJ_WLANAP_ID"]?.forEach { ap ->
+            val id = ap["_InstID"] ?: return@forEach
+            ap["ESSID"]?.let { ssidNames[id] = it }
+        }
+        val devs = objs["OBJ_ACCESSDEV_ID"] ?: objs.entries.firstOrNull { it.key.contains("ACCESSDEV") }?.value
+            ?: objs.values.flatten().filter { m -> MAC_KEYS.any { m[it] != null } && (m["IPAddress"] ?: m["IPAddr"] ?: m["IP"]) != null }
+        for (d in devs) {
+            val mac = Mac.normalize(MAC_KEYS.firstNotNullOfOrNull { d[it] } ?: continue) ?: continue
+            if (out.containsKey(mac)) continue
+            val band = (d["AliasName"] ?: d["WLANName"] ?: d["Interface"] ?: "").lowercase()
+            val c = when {
+                conn == Conn.LAN -> Conn.LAN
+                band.contains("5g") || band.contains("ssid5") || band.contains("wlan5") -> Conn.WIFI_5
+                band.contains("2.4") || band.contains("ssid1") -> Conn.WIFI_24
+                else -> Conn.WIFI
+            }
+            val rx = (d["RxBytes"] ?: d["BytesReceived"])?.toLongOrNull()
+            val tx = (d["TxBytes"] ?: d["BytesSent"])?.toLongOrNull()
+            out[mac] = RouterDevice(
+                mac = mac,
+                ip = d["IPAddress"] ?: d["IPAddr"] ?: d["IP"],
+                name = (d["HostName"] ?: d["DevName"] ?: d["Name"])?.takeIf { it.isNotBlank() && it != "--" },
+                conn = c,
+                active = d["Active"]?.let { it == "1" || it.equals("true", true) } ?: true,
+                rxBytes = rx, txBytes = tx,
+                ssid = d["WLANAPInst"]?.let { ssidNames[it] }
+            )
+        }
     }
 
     override suspend fun wifi(): List<WifiConfig> {
@@ -358,17 +384,18 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
 
     override suspend fun setBlocked(mac: String, name: String?, blocked: Boolean) {
         requireLogin()
+        val (view, tag) = macFilterPage() ?: throw RouterException(FailReason.NOT_SUPPORTED)
         val m = Mac.normalize(mac)
         if (!blocked) {
             // Unblock = delete this device's own entry from the router's MAC filter list.
             val entries = macFilterEntries().filter { Mac.normalize(it["MACAddress"]) == m }
             if (entries.isEmpty()) { log.add("unblock", true, "not in the block list"); return }
-            for (e in entries) apply("macFilter", "firewall_macfilter_lua.lua", linkedMapOf(
+            for (e in entries) apply(view, tag, linkedMapOf(
                 "IF_ACTION" to "Delete", "_InstID" to (e["_InstID"] ?: continue), "_sessionTOKEN" to (sessionToken ?: "")))
             return
         }
         if (macFilterEntries().any { Mac.normalize(it["MACAddress"]) == m }) return
-        apply("macFilter", "firewall_macfilter_lua.lua", linkedMapOf(
+        apply(view, tag, linkedMapOf(
             "IF_ACTION" to "Apply",
             "_InstID" to "-1",
             "MACAddress" to mac.uppercase(),
@@ -378,8 +405,11 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         ))
     }
 
-    private suspend fun macFilterEntries(): List<Map<String, String>> =
-        Xml.parseZteObjects(menuData("macFilter", "firewall_macfilter_lua.lua")).values.flatten().filter { it["MACAddress"] != null }
+    private suspend fun macFilterEntries(): List<Map<String, String>> {
+        val (view, tag) = macFilterPage() ?: return emptyList()
+        val body = readQuiet(view, tag) ?: return emptyList()
+        return Xml.parseZteObjects(body).values.flatten().filter { it["MACAddress"] != null }
+    }
 
     override suspend fun blockedMacs(): Set<String> {
         requireLogin()
@@ -405,32 +435,130 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
 
     override suspend fun tunePages(): List<TunePage> {
         requireLogin()
+        runCatching { discoverPages() }.onFailure { if (it is RouterException && it.reason == FailReason.SESSION_EXPIRED) throw it }
         val out = ArrayList<TunePage>()
-        // Pages this router's own UI was seen using, for the same kinds of settings, come first.
-        val wanted = Regex("(?i)wlan|wifi|wps|bandsteer|upnp|remote|wanmgr|acl|svcctrl|dns|dhcp")
-        val learned = PageMap.all().filter { (v, t) -> v.isNotEmpty() && wanted.containsMatchIn(t) }
-        val pages = (learned + TUNE_PAGES).distinctBy { it.second }
-        for ((view, tag) in pages) {
-            try {
-                val objs = Xml.parseZteObjects(menuData(view, tag))
-                if (objs.isNotEmpty()) out.add(TunePage(view, tag, objs))
-            } catch (e: RouterException) {
-                if (e.reason == FailReason.SESSION_EXPIRED) throw e
-                // this firmware has no such page; the optimizer marks those settings as not available
+        // Only pages this router's own UI uses (seen in the router page or found inside its view pages),
+        // so the app never asks for a page the router doesn't have.
+        val learned = PageMap.all().filter { (v, t) -> v.isNotEmpty() && TUNE_WANTED.containsMatchIn(t) && !NEVER_TOUCH.containsMatchIn(t) }
+        var failed = 0
+        for ((view, tag) in learned.distinctBy { it.second }) {
+            val body = readQuiet(view, tag)
+            if (body == null) { failed++; continue }
+            val objs = Xml.parseZteObjects(body)
+            if (objs.isNotEmpty()) out.add(TunePage(view, tag, objs))
+        }
+        if (out.isEmpty() && failed > 0 && !runCatching { confirmLua() }.getOrDefault(false)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
+        return out
+    }
+
+    /** One view + data read, like the router's own page does. Returns null (and changes nothing) if the router refuses it. */
+    private suspend fun readQuiet(view: String, tag: String): String? {
+        val r = runCatching {
+            PAGE_LOCK.withLock {
+                http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
+                http.get("/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}", ajax)
+            }
+        }.getOrNull() ?: return null
+        val err = Xml.zteError(r.body)
+        if (!r.ok || (err != null && err != "SUCC") || ZteLogin.looksLikeLoginPage(r.body)) return null
+        return r.body
+    }
+
+    // ---- finding the router's own pages by itself ----
+    @Volatile private var discoveredAt = 0L
+    @Volatile private var blockSupportState: Boolean? = null
+    private var macPage: Pair<String, String>? = null
+    override val blockSupport: Boolean? get() = blockSupportState
+    private fun resetDiscovery() { discoveredAt = 0L; blockSupportState = null; macPage = null }
+
+    override suspend fun discoverPages(): Int {
+        requireLogin()
+        if (mode == Mode.GCH) return 0
+        val now = System.currentTimeMillis()
+        if (now - discoveredAt < 10 * 60_000) return 0
+        discoveredAt = now
+        val luaRe = Regex("([A-Za-z0-9]+(?:_[A-Za-z0-9]+)*_(?:lua|m)\\.lua)")
+        val viewTagRe = Regex("_tag=([A-Za-z][A-Za-z0-9]{2,40})(?![A-Za-z0-9_.])")
+        val attrRe = Regex("(?i)(?:menupage|menuview|menutag|data-tag|data-page|data-menu|pageid|menuid)\\s*[:=]\\s*[\"']([A-Za-z][A-Za-z0-9]{2,40})[\"']")
+        val scriptRe = Regex("(?i)<script[^>]+src\\s*=\\s*[\"']([^\"'#?]+\\.js)")
+        val views = LinkedHashSet<String>()
+        val scriptsSeen = HashSet<String>()
+        fun viewsIn(b: String) {
+            (viewTagRe.findAll(b) + attrRe.findAll(b)).map { it.groupValues[1] }
+                .filter { !it.startsWith("login", true) && !it.startsWith("logout", true) && !it.endsWith("lua") }
+                .forEach { views += it }
+        }
+        fun scriptsIn(b: String): List<String> = scriptRe.findAll(b).map { it.groupValues[1] }
+            .filter { !it.contains("//") && !it.contains("..") && !it.startsWith("http", true) }
+            .map { "/" + it.trimStart('/') }.distinct().toList()
+        suspend fun text(path: String): String? = runCatching { PAGE_LOCK.withLock { http.get(path, ajax) } }.getOrNull()
+            ?.takeIf { it.ok }?.body?.take(800_000)
+
+        val home = text("/") ?: ""
+        viewsIn(home)
+        for (src in scriptsIn(home).take(20)) if (scriptsSeen.add(src)) text(src)?.let { viewsIn(it) }
+        views += PageMap.all().map { it.first }.filter { it.isNotEmpty() }
+        views += KNOWN_VIEWS
+        var opened = 0; var found = 0
+        for (v in views) {
+            if (opened >= 90) break
+            val body = text("/?_type=menuView&_tag=$v&Menu3Location=0") ?: continue
+            opened++
+            if (body.isBlank() || ZteLogin.looksLikeLoginPage(body) || ZteLogin.sessionTimedOut(body)) continue
+            val tags = LinkedHashSet<String>()
+            luaRe.findAll(body).forEach { tags += it.groupValues[1] }
+            for (src in scriptsIn(body).take(8)) if (scriptsSeen.add(src)) text(src)?.let { js -> luaRe.findAll(js).forEach { tags += it.groupValues[1] } }
+            for (t in tags) if (PageMap.viewFor(t) == null) { PageMap.put(t, v); found++ }
+        }
+        log.add("find router pages", true, "$opened views, $found new pages")
+        return found
+    }
+
+    /** The router's page for blocked devices (MAC filter), if this router and account have one. */
+    private suspend fun macFilterPage(): Pair<String, String>? {
+        if (blockSupportState != null) return macPage
+        runCatching { discoverPages() }.onFailure { if (it is RouterException && it.reason == FailReason.SESSION_EXPIRED) throw it }
+        val re = Regex("(?i)macfilter|mac_filter|filtermac|wlanmac|accesscontrol|accessctrl")
+        val cands = PageMap.all().filter { (v, t) -> v.isNotEmpty() && re.containsMatchIn(t) && !NEVER_TOUCH.containsMatchIn(t) }
+        for ((v, t) in cands) {
+            if (readQuiet(v, t) != null) {
+                macPage = v to t; blockSupportState = true
+                log.add("block page", true, t)
+                return macPage
             }
         }
-        return out
+        if (!runCatching { confirmLua() }.getOrDefault(false)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
+        blockSupportState = false
+        log.add("block page", false, "this router doesn't offer a MAC filter page to the app")
+        return null
     }
 
     override suspend fun writeFields(changes: List<Pair<TuneField, String>>) {
         requireLogin()
-        // one form per object instance, holding only the values being changed
+        if (changes.any { NEVER_TOUCH.containsMatchIn(it.first.tag) }) throw RouterException(FailReason.NOT_SUPPORTED)
+        // one form per object instance; first only the values being changed, and if the router kept the old values,
+        // once more with the whole object the way the router's own page sends it
         changes.groupBy { Triple(it.first.view, it.first.tag, it.first.instId) }.forEach { (k, list) ->
             val f = linkedMapOf("IF_ACTION" to "Apply")
             k.third?.let { f["_InstID"] = it }
             list.forEach { (field, value) -> f[field.name] = value }
             f["_sessionTOKEN"] = sessionToken ?: ""
-            apply(k.first, k.second, f)
+            val firstTry = runCatching { apply(k.first, k.second, f) }
+            firstTry.exceptionOrNull()?.let { if (it is RouterException && it.reason == FailReason.SESSION_EXPIRED) throw it }
+            val obj = readQuiet(k.first, k.second)?.let { body ->
+                Xml.parseZteObjects(body).values.flatten().firstOrNull { o ->
+                    (k.third == null || o["_InstID"] == k.third) && list.all { o.containsKey(it.first.name) }
+                }
+            }
+            if (obj != null && list.all { (field, value) -> obj[field.name] == value }) return@forEach
+            if (obj == null) { firstTry.getOrThrow(); return@forEach }
+            val full = linkedMapOf("IF_ACTION" to "Apply")
+            k.third?.let { full["_InstID"] = it }
+            obj.forEach { (name, value) -> if (!name.startsWith("_")) full[name] = value }
+            list.forEach { (field, value) -> full[field.name] = value }
+            full["_sessionTOKEN"] = sessionToken ?: ""
+            log.add("write again (whole page)", true, k.second)
+            apply(k.first, k.second, full)
         }
     }
 
@@ -486,8 +614,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         val tags = listOf(
             "localNetStatus" to "accessdev_ssiddev_lua.lua", "localNetStatus" to "accessdev_landevs_lua.lua",
             "wlanBasic" to "wlan_wlansssidconf_lua.lua", "wlanAdvanced" to "wlan_wlanbasicadconf_lua.lua",
-            "statusMgr" to "devmgr_statusmgr_lua.lua", "wanStatus" to "internet_wanstatus_lua.lua",
-            "macFilter" to "firewall_macfilter_lua.lua"
+            "statusMgr" to "devmgr_statusmgr_lua.lua", "wanStatus" to "internet_wanstatus_lua.lua"
         )
         for ((v, t) in tags) pages[t] = try { menuData(v, t) } catch (e: Exception) { "ERROR ${e.message}" }
         return pages

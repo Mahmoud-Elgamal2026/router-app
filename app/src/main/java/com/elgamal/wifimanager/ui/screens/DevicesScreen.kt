@@ -213,8 +213,8 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
             else -> null
         }
         if (note != null) Text(note, Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (!canBlock && router.loggedIn) Text(t("عشان مفتاح النت جنب كل جهاز يشتغل، افتح «تغيير الإعدادات مباشرة من التطبيق» من الإعدادات.",
-            "To use the internet switch next to each device, turn on \"Change settings directly from the app\" in Settings."),
+        if (!canBlock && router.loggedIn && adapter?.blockSupport == false) Text(t("راوترك مش بيسمح للتطبيق يقطع النت عن جهاز معيّن، فمفيش مفتاح جنب الأجهزة.",
+            "Your router doesn't let the app cut off a single device, so there's no switch next to devices."),
             Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = Warn)
         val toggleMsg by vm.toggleMsg.collectAsState()
         toggleMsg?.let { (ok, msg) -> Text(msg, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = if (ok) Good else Danger, fontWeight = FontWeight.Medium) }
@@ -257,7 +257,7 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
                             Text(listOfNotNull(if (isBlocked) t("محظور", "Blocked") else null, mac, if (seen > 0) t("آخر ظهور ", "last seen ") + fmt.format(java.util.Date(seen)) else null).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall, color = if (isBlocked) Danger else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (mac != null && router.loggedIn) androidx.compose.material3.Switch(checked = !isBlocked, enabled = canBlock, onCheckedChange = { on -> toggle(mac, name, on) })
+                        if (mac != null && canBlock) androidx.compose.material3.Switch(checked = !isBlocked, enabled = canBlock, onCheckedChange = { on -> toggle(mac, name, on) })
                     }
                 }
             }

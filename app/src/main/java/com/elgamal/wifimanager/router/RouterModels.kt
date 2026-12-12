@@ -91,6 +91,10 @@ interface RouterAdapter {
     suspend fun writeFields(changes: List<Pair<TuneField, String>>): Unit = unsupported()
     /** Raw pages for the diagnostic export. Redacted by the caller before saving. */
     suspend fun dumpPages(): Map<String, String> = emptyMap()
+    /** Finds this router's own settings pages by itself, through the signed-in session. Returns how many new pages it found. */
+    suspend fun discoverPages(): Int = 0
+    /** null = not known yet; false = this router has no page the app can use to cut a device off. */
+    val blockSupport: Boolean? get() = Capability.BLOCK in capabilities
 }
 
 fun unsupported(): Nothing = throw RouterException(FailReason.NOT_SUPPORTED)

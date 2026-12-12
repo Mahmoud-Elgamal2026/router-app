@@ -222,8 +222,11 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
             var cutOff by remember { mutableStateOf<Pair<String, String>?>(null) } // mac, name
             LaunchedEffect(loggedIn) { if (loggedIn) vm.pollRouterDevices() }
             AppCard {
-                Text(t("المفتاح جنب كل جهاز: مفتوح = النت شغال، مقفول = محظور من النت. تقدر ترجّعه في أي وقت.",
+                if (Capability.BLOCK in adapter?.capabilities.orEmpty()) Text(t("المفتاح جنب كل جهاز: مفتوح = النت شغال، مقفول = محظور من النت. تقدر ترجّعه في أي وقت.",
                     "The switch next to each device: on = internet works, off = blocked. You can switch it back any time."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else if (adapter?.blockSupport == false) Text(t("راوترك مش بيسمح للتطبيق يقطع النت عن جهاز معيّن، فمفيش مفتاح جنب الأجهزة.",
+                    "Your router doesn't let the app cut off a single device, so there's no switch next to devices."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 toggleMsg?.let { (ok, msg) -> Text(msg, color = if (ok) Good else Danger, fontWeight = FontWeight.Medium) }
                 if (state.devices.isEmpty()) Text(t("القايمة فاضية أو مش متاحة في النسخة دي.", "The list is empty or not available on this firmware."))
@@ -243,7 +246,6 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                         if (m != null && Capability.BLOCK in adapter?.capabilities.orEmpty()) Switch(checked = m !in blockedSet, enabled = !state.busy, onCheckedChange = { on ->
                             if (on) vm.setDeviceInternet(m, nm, true) else cutOff = m to nm
                         })
-                        else TextButton(onClick = { go("routerweb/block:${d.mac}") }) { Text(t("حظر", "Block"), color = Danger) }
                     }
                 }
             }
@@ -903,7 +905,7 @@ private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
                         TuneStatus.UNSUPPORTED -> {}
                         else -> if (i.current != null && i.key != TuneKey.ADMIN_PASSWORD) Text(t("الحالي: ", "Now: ") + tuneValue(i.key, i.current))
                     }
-                    Text(if (i.status == TuneStatus.UNSUPPORTED) t("راوترك مش بيوري الإعداد ده للتطبيق، فمقدرش أغيّره من هنا لسه. تقدر تغيّره من صفحة الراوتر.", "Your router doesn't show this setting to the app, so I can't change it from here yet. You can change it on the router page.") else tuneReason(i),
+                    Text(if (i.status == TuneStatus.UNSUPPORTED) t("راوترك مش بيسمح للتطبيق يغيّر الإعداد ده.", "Your router doesn't let the app change this setting.") else tuneReason(i),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (tuneChoices(i).isNotEmpty() && !st.busy) TextButton(onClick = { editing = i }, contentPadding = PaddingValues(0.dp)) { Text(t("غيّر", "Change")) }
                     st.results[i.id]?.let { ok -> Text(if (ok) t("✓ اتطبّق", "✓ applied") else t("✗ ما اتطبّقش", "✗ not applied"), color = if (ok) Good else Danger, style = MaterialTheme.typography.bodySmall) }
@@ -918,15 +920,10 @@ private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
             Spacer(Modifier.height(6.dp))
             SecondaryButton(t("افحص تاني", "Check again")) { vm.tuneScan() }
             if (st.items.any { it.status == TuneStatus.UNSUPPORTED }) {
-                val ctx = LocalContext.current
                 Spacer(Modifier.height(8.dp))
-                Text(t("عشان أقرا الباقي: افتح صفحة الراوتر من هنا، وادخل مرة واحدة على صفحات الواي فاي والـ UPnP والإدارة عن بُعد والـ DNS، وبعدين ارجع واضغط «افحص تاني». التطبيق بيتعلّم أسماء صفحات الراوتر بتاعك من غير ما يحفظ أي باسورد.",
-                    "To read the rest: open the router page from here, visit its Wi-Fi, UPnP, remote management and DNS pages once, then come back and tap Check again. The app learns your router's page names without keeping any password."),
+                Text(t("الإعدادات اللي عليها «–» راوترك مش بيفتحها للتطبيق، فمش هقدر أغيّرها من هنا.",
+                    "Settings marked «–» aren't open to the app on your router, so I can't change them from here."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton(t("افتح صفحة الراوتر", "Open router page")) { go("routerweb") }
-                    TextButton(onClick = { copy(ctx, "Router page map:\n" + com.elgamal.wifimanager.router.PageMap.report()) }) { Text(t("انسخ خريطة الصفحات", "Copy page map")) }
-                }
             }
         }
         st.backupTime?.let { time ->

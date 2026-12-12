@@ -264,15 +264,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _blocked.value = now ?: (if (on) _blocked.value - m else _blocked.value + m)
             val worked = now == null || (m in now) == !on
             _toggleMsg.value = worked to when {
-                !worked -> "الراوتر قبل الأمر بس لسه مش ظاهر في قايمة الحظر. افتح صفحة الراوتر واتأكد إن فلتر الـ MAC شغال."
+                !worked -> "الراوتر قبل الأمر بس لسه ما طبّقهوش. جرّب تاني بعد دقيقة."
                 on -> "رجعت النت لـ $label."
                 else -> "فصلت النت عن $label. تقدر ترجّعه من نفس المفتاح."
             }
         } catch (e: com.elgamal.wifimanager.router.RouterException) {
             _toggleMsg.value = false to (when (e.reason) {
                 com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED -> "الجلسة مع الراوتر خلصت. ادخل للراوتر تاني وجرّب."
-                com.elgamal.wifimanager.router.FailReason.NOT_SUPPORTED -> "الراوتر ده مش بيقبل الحظر من التطبيق. احظره من صفحة الراوتر."
-                else -> "الراوتر رفض الأمر" + (e.message?.let { ": $it" } ?: ".")
+                com.elgamal.wifimanager.router.FailReason.NOT_SUPPORTED -> "راوترك مش بيسمح للتطبيق يقطع النت عن جهاز معيّن."
+                else -> "الراوتر ما نفّذش الأمر. جرّب تاني بعد دقيقة."
             })
             throw e
         }
@@ -373,6 +373,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         tuneRun {
             val a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
             _aps.value = wifiScanner.scan()
+            runCatching { a.discoverPages() }.onFailure { if (it is com.elgamal.wifimanager.router.RouterException && it.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw it }
             TuneState(items = tuneItems(a), scanned = true)
         }
     }
