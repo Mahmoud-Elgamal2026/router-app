@@ -36,7 +36,8 @@ jobs:
           KS_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
         run: |
           if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            printf %s "$KS_B64" | tr -d ' \r\n\t' | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "key file: $(stat -c %s "$RUNNER_TEMP/release.jks") bytes, first byte $(head -c1 "$RUNNER_TEMP/release.jks" | od -An -tx1)"
             echo "RELEASE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           else
             echo "::warning::No RELEASE_KEYSTORE_B64 secret, signing with a temporary debug key"
