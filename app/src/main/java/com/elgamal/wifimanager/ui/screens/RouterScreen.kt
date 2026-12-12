@@ -198,7 +198,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                 }
             }
 
-            TuneCard(vm)
+            TuneCard(vm, go)
 
             SecurityCard(state.info?.model ?: active.label, state.info?.firmware, state.wifi, link.ssid)
 
@@ -812,7 +812,7 @@ private fun tuneReason(i: TuneItem): String = when (i.key) {
 }
 
 @Composable
-private fun TuneCard(vm: MainViewModel) {
+private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
     val st by vm.tune.collectAsState()
     var picked by remember(st.items) { mutableStateOf(st.items.filter { it.status == TuneStatus.CHANGE && it.preselect }.map { it.id }.toSet()) }
     var confirmApply by remember { mutableStateOf(false) }
@@ -834,7 +834,12 @@ private fun TuneCard(vm: MainViewModel) {
         }
         val changes = st.items.filter { it.status == TuneStatus.CHANGE }
         if (st.scanned && !st.busy) Text(
-            if (changes.isEmpty()) t("كل اللي أقدر أغيّره مظبوط.", "Everything I can change is already fine.") else t("فيه ${changes.size} حاجة ممكن تتحسن.", "${changes.size} settings could be better."),
+            when {
+                changes.isNotEmpty() -> t("فيه ${changes.size} حاجة ممكن تتحسن. علّم اللي عاوزه واضغط «طبّق المختار».", "${changes.size} settings could be better. Tick what you want and tap Apply selected.")
+                st.items.any { it.status == TuneStatus.UNSUPPORTED } -> t("ما لقيتش حاجة أغيّرها في اللي قدرت أقراه، بس ${st.items.count { it.status == TuneStatus.UNSUPPORTED }} إعدادات ما قدرتش أقراها من الراوتر لسه.",
+                    "Nothing to change in what I could read, but ${st.items.count { it.status == TuneStatus.UNSUPPORTED }} settings couldn't be read from the router yet.")
+                else -> t("كل اللي أقدر أغيّره مظبوط.", "Everything I can change is already fine.")
+            },
             fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         val order = listOf(TuneStatus.CHANGE, TuneStatus.INFO, TuneStatus.OK, TuneStatus.UNSUPPORTED)
@@ -851,7 +856,7 @@ private fun TuneCard(vm: MainViewModel) {
                         TuneStatus.UNSUPPORTED -> {}
                         else -> if (i.current != null && i.key != TuneKey.ADMIN_PASSWORD) Text(t("الحالي: ", "Now: ") + tuneValue(i.key, i.current))
                     }
-                    Text(if (i.status == TuneStatus.UNSUPPORTED) t("مش ظاهر في برنامج الراوتر ده، فمش هقدر أشوفه أو أغيّره.", "Not shown by this router's firmware, so I can't read or change it.") else tuneReason(i),
+                    Text(if (i.status == TuneStatus.UNSUPPORTED) t("ما قدرتش أقرا الصفحة دي من الراوتر لسه.", "I couldn't read this page from the router yet.") else tuneReason(i),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     st.results[i.id]?.let { ok -> Text(if (ok) t("✓ اتطبّق", "✓ applied") else t("✗ ما اتطبّقش", "✗ not applied"), color = if (ok) Good else Danger, style = MaterialTheme.typography.bodySmall) }
                 }
@@ -864,6 +869,17 @@ private fun TuneCard(vm: MainViewModel) {
             if (changes.isNotEmpty()) PrimaryButton(t("طبّق المختار ($n)", "Apply selected ($n)"), Modifier.fillMaxWidth(), enabled = !st.busy && n > 0) { confirmApply = true }
             Spacer(Modifier.height(6.dp))
             SecondaryButton(t("افحص تاني", "Check again")) { vm.tuneScan() }
+            if (st.items.any { it.status == TuneStatus.UNSUPPORTED }) {
+                val ctx = LocalContext.current
+                Spacer(Modifier.height(8.dp))
+                Text(t("عشان أقرا الباقي: افتح صفحة الراوتر من هنا، وادخل مرة واحدة على صفحات الواي فاي والـ UPnP والإدارة عن بُعد والـ DNS، وبعدين ارجع واضغط «افحص تاني». التطبيق بيتعلّم أسماء صفحات الراوتر بتاعك من غير ما يحفظ أي باسورد.",
+                    "To read the rest: open the router page from here, visit its Wi-Fi, UPnP, remote management and DNS pages once, then come back and tap Check again. The app learns your router's page names without keeping any password."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton(t("افتح صفحة الراوتر", "Open router page")) { go("routerweb") }
+                    TextButton(onClick = { copy(ctx, "Router page map:\n" + com.elgamal.wifimanager.router.PageMap.report()) }) { Text(t("انسخ خريطة الصفحات", "Copy page map")) }
+                }
+            }
         }
         st.backupTime?.let { time ->
             Spacer(Modifier.height(6.dp))

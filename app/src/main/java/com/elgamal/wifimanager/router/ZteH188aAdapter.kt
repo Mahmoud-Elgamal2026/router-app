@@ -205,7 +205,9 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         return ok
     }
 
-    private suspend fun menuData(view: String, tag: String, retry: Boolean = true): String {
+    private suspend fun menuData(view0: String, tag: String, retry: Boolean = true): String {
+        // Use the view page this router's own UI opens before this data page, when the app has seen it.
+        val view = PageMap.viewFor(tag) ?: view0
         http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
         val r = http.get("/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}", ajax)
         val err = Xml.zteError(r.body)
@@ -367,7 +369,8 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         catch (e: RouterException) { if (e.reason == FailReason.SESSION_EXPIRED) throw e; emptySet() }
     }
 
-    private suspend fun apply(view: String, tag: String, form: Map<String, String>) {
+    private suspend fun apply(view0: String, tag: String, form: Map<String, String>) {
+        val view = PageMap.viewFor(tag) ?: view0
         http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
         val r = http.postForm("/?_type=menuData&_tag=$tag", form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }, ajax)
         val err = Xml.zteError(r.body)
@@ -383,7 +386,11 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     override suspend fun tunePages(): List<TunePage> {
         requireLogin()
         val out = ArrayList<TunePage>()
-        for ((view, tag) in TUNE_PAGES) {
+        // Pages this router's own UI was seen using, for the same kinds of settings, come first.
+        val wanted = Regex("(?i)wlan|wifi|wps|bandsteer|upnp|remote|wanmgr|acl|svcctrl|dns|dhcp")
+        val learned = PageMap.all().filter { (v, t) -> v.isNotEmpty() && wanted.containsMatchIn(t) }
+        val pages = (learned + TUNE_PAGES).distinctBy { it.second }
+        for ((view, tag) in pages) {
             try {
                 val objs = Xml.parseZteObjects(menuData(view, tag))
                 if (objs.isNotEmpty()) out.add(TunePage(view, tag, objs))

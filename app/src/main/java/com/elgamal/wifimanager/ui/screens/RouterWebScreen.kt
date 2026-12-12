@@ -315,6 +315,11 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) { if (newProgress >= 100) loading = false }
                             }
                             webViewClient = object : WebViewClient() {
+                                // Learn this router's page names (names only) so the app can read the same pages itself.
+                                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): android.webkit.WebResourceResponse? {
+                                    runCatching { com.elgamal.wifimanager.router.PageMap.record(request?.url?.toString()) }
+                                    return null
+                                }
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                     loading = true; problem = null
                                 }
