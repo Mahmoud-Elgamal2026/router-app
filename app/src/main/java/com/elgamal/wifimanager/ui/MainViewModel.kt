@@ -60,6 +60,8 @@ data class RouterState(
     val rev: Int = 0
 )
 
+private typealias Capability = com.elgamal.wifimanager.router.Capability
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     val wa = app as WifiApp
     val store = wa.store
@@ -232,6 +234,51 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _router.value = if (gen == routerGen) next else _router.value.copy(busy = false, message = next.message)
     }
 
+    // ---------- who is using the internet right now ----------
+    private val lastTraffic = HashMap<String, Pair<Long, Long>>() // mac -> (total bytes, time ms)
+    private val _rates = MutableStateFlow<Map<String, Double>>(emptyMap())
+    /** Bytes per second each device moved through the router since the last read (by MAC). */
+    val deviceRates: StateFlow<Map<String, Double>> = _rates.asStateFlow()
+    private val _hasCounters = MutableStateFlow<Boolean?>(null)
+    /** null = not read yet, false = this router doesn't report per-device traffic. */
+    val routerHasCounters: StateFlow<Boolean?> = _hasCounters.asStateFlow()
+
+    private val _blocked = MutableStateFlow<Set<String>>(emptySet())
+    /** MACs the router blocks right now (read from the router). */
+    val blockedMacs: StateFlow<Set<String>> = _blocked.asStateFlow()
+
+    /** The on/off switch next to a device: off blocks its internet on the router, on unblocks it. */
+    fun setDeviceInternet(mac: String, name: String?, on: Boolean) = routerRun { st ->
+        val a = wa.routers.current() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+        val m = com.elgamal.wifimanager.core.Mac.normalize(mac) ?: mac
+        a.setBlocked(m, name, !on)
+        _blocked.value = runCatching { a.blockedMacs() }.getOrDefault(if (on) _blocked.value - m else _blocked.value + m)
+        st.copy(message = if (on) "OK" else "OK")
+    }
+
+    /** Reads the router's device list again and works out how fast each device is using data. */
+    fun pollRouterDevices() = viewModelScope.launch {
+        val a = wa.routers.current() ?: return@launch
+        if (!a.loggedIn) return@launch
+        val devs = try { a.devices() } catch (e: Exception) { return@launch }
+        val now = System.currentTimeMillis()
+        val rates = HashMap<String, Double>()
+        var any = false
+        for (d in devs) {
+            val total = (d.rxBytes ?: 0L) + (d.txBytes ?: 0L)
+            if (d.rxBytes == null && d.txBytes == null) continue
+            any = true
+            val mac = com.elgamal.wifimanager.core.Mac.normalize(d.mac) ?: continue
+            val prev = lastTraffic[mac]
+            if (prev != null && now > prev.second && total >= prev.first) rates[mac] = (total - prev.first) * 1000.0 / (now - prev.second)
+            lastTraffic[mac] = total to now
+        }
+        _hasCounters.value = any
+        if (Capability.BLOCK in a.capabilities) runCatching { a.blockedMacs() }.getOrNull()?.let { _blocked.value = it }
+        if (rates.isNotEmpty() || _rates.value.isEmpty()) _rates.value = rates
+        if (devs.isNotEmpty()) _router.value = _router.value.copy(devices = devs)
+    }
+
     fun setRouterMessage(m: String?) { _router.value = _router.value.copy(message = m, error = null) }
 
     fun refreshRouter() = routerRun { s ->
@@ -301,7 +348,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun tuneScan() = viewModelScope.launch {
         tuneRun {
-            val a = wa.routers.ensureLoggedIn() ?: throw RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            val a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
             _aps.value = wifiScanner.scan()
             TuneState(items = tuneItems(a), scanned = true)
         }
@@ -309,7 +356,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun tuneApply(ids: Set<String>) = viewModelScope.launch {
         tuneRun {
-            val a = wa.routers.ensureLoggedIn() ?: throw RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            val a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
             val chosen = _tune.value.items.filter { it.id in ids && it.status == com.elgamal.wifimanager.router.TuneStatus.CHANGE && it.field != null && it.suggested != null }
             if (chosen.isEmpty()) return@tuneRun _tune.value
             // keep the very first old value of each setting, so restoring goes back to before any change
@@ -331,7 +378,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun tuneRestore() = viewModelScope.launch {
         tuneRun {
-            val a = wa.routers.ensureLoggedIn() ?: throw RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            val a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
             val (_, fields) = tuneBackup()
             fields.forEach { f -> try { a.writeFields(listOf(f to f.value)) } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e } }
             delay(1500)

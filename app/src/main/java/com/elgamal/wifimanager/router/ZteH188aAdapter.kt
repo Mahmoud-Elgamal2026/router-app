@@ -338,14 +338,33 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     override suspend fun setBlocked(mac: String, name: String?, blocked: Boolean) {
         requireLogin()
         if (!experimentalWrites) unsupported()
+        val m = Mac.normalize(mac)
+        if (!blocked) {
+            // Unblock = delete this device's own entry from the router's MAC filter list.
+            val entries = macFilterEntries().filter { Mac.normalize(it["MACAddress"]) == m }
+            if (entries.isEmpty()) { log.add("unblock", true, "not in the block list"); return }
+            for (e in entries) apply("macFilter", "firewall_macfilter_lua.lua", linkedMapOf(
+                "IF_ACTION" to "Delete", "_InstID" to (e["_InstID"] ?: continue), "_sessionTOKEN" to (sessionToken ?: "")))
+            return
+        }
+        if (macFilterEntries().any { Mac.normalize(it["MACAddress"]) == m }) return
         apply("macFilter", "firewall_macfilter_lua.lua", linkedMapOf(
-            "IF_ACTION" to if (blocked) "Apply" else "Delete",
+            "IF_ACTION" to "Apply",
             "_InstID" to "-1",
             "MACAddress" to mac.uppercase(),
             "Name" to (name ?: "blocked"),
             "Enable" to "1",
             "_sessionTOKEN" to (sessionToken ?: "")
         ))
+    }
+
+    private suspend fun macFilterEntries(): List<Map<String, String>> =
+        Xml.parseZteObjects(menuData("macFilter", "firewall_macfilter_lua.lua")).values.flatten().filter { it["MACAddress"] != null }
+
+    override suspend fun blockedMacs(): Set<String> {
+        requireLogin()
+        return try { macFilterEntries().filter { it["Enable"] != "0" }.mapNotNull { Mac.normalize(it["MACAddress"]) }.toSet() }
+        catch (e: RouterException) { if (e.reason == FailReason.SESSION_EXPIRED) throw e; emptySet() }
     }
 
     private suspend fun apply(view: String, tag: String, form: Map<String, String>) {

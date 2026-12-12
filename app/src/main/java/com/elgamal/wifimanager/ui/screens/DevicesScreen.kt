@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -140,7 +141,6 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
         val router by vm.router.collectAsState()
         val adapter = vm.wa.routers.current()
         val canBlock = adapter?.loggedIn == true && Capability.BLOCK in adapter.capabilities
-        var blockAsk by remember { mutableStateOf<Device?>(null) }
         var bedtime by remember { mutableStateOf(false) }
         fun nameOf(mac: String?, fallback: String?): String {
             val m = Mac.normalize(mac)
@@ -169,58 +169,105 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
             SecondaryButton(t("اختار الأجهزة والمعاد", "Pick devices and time")) { bedtime = true }
         }
 
-        // Online now = what answers on the network (plus what the router says is connected); offline = everything
-        // that was connected before (router list or this app's history) but isn't now.
+        // Online = the router counted data for it in the last few seconds (it is really using internet).
+        // Offline = everything else: on the Wi-Fi but quiet, or not connected now. The router itself isn't a device.
+        val rates by vm.deviceRates.collectAsState()
+        val hasCounters by vm.routerHasCounters.collectAsState()
+        val blockedSet by vm.blockedMacs.collectAsState()
+        LaunchedEffect(router.loggedIn) {
+            while (router.loggedIn) { vm.pollRouterDevices(); kotlinx.coroutines.delay(6000) }
+        }
+        val devicesOnly = list.filter { !it.isGateway }
+        fun rateOf(d: Device): Double? = Mac.normalize(d.mac)?.let { rates[it] }
+        val measuring = hasCounters == true
+        val online = if (measuring) devicesOnly.filter { (rateOf(it) ?: 0.0) >= 2000.0 }.sortedByDescending { rateOf(it) ?: 0.0 } else devicesOnly
+        val quiet = devicesOnly.filter { it !in online }
         val onlineMacs = list.mapNotNull { Mac.normalize(it.mac) }.toSet()
         val onlineIps = list.map { it.ip }.toSet()
-        val offline = LinkedHashMap<String, Triple<String, String?, Long>>() // key -> name, mac, lastSeen
+        val gone = LinkedHashMap<String, Triple<String, String?, Long>>() // key -> name, mac, last seen
         router.devices.filter { !it.active }.forEach { r ->
             val m = Mac.normalize(r.mac) ?: return@forEach
             if (m in onlineMacs) return@forEach
-            offline[m] = Triple(nameOf(m, r.name), m, known.firstOrNull { it.key == m }?.lastSeen ?: 0L)
+            gone[m] = Triple(nameOf(m, r.name), m, known.firstOrNull { it.key == m }?.lastSeen ?: 0L)
         }
         known.forEach { k ->
             val m = Mac.normalize(k.mac ?: k.key)
             val key = m ?: k.key
-            if (key in offline || (m != null && m in onlineMacs) || (m == null && k.ip in onlineIps)) return@forEach
-            if (router.devices.any { it.active && Mac.normalize(it.mac) == m && m != null }) return@forEach
-            offline[key] = Triple(k.customName ?: k.lastName ?: k.vendor ?: k.ip ?: key, m, k.lastSeen)
+            if (key in gone || (m != null && m in onlineMacs) || (m == null && k.ip in onlineIps)) return@forEach
+            if (router.devices.any { it.active && m != null && Mac.normalize(it.mac) == m }) return@forEach
+            gone[key] = Triple(k.customName ?: k.lastName ?: k.vendor ?: k.ip ?: key, m, k.lastSeen)
         }
-        if (list.isNotEmpty() || offline.isNotEmpty()) Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill(t("🟢 ${list.size} أونلاين", "🟢 ${list.size} online"), androidx.compose.ui.graphics.Color(0xFF1E8E3E))
-            Pill(t("⚪ ${offline.size} أوفلاين", "⚪ ${offline.size} offline"), MaterialTheme.colorScheme.outline)
+        // Blocked devices usually drop off the network, so keep them in the list with their switch off.
+        blockedSet.forEach { m -> if (m !in onlineMacs && m !in gone) gone[m] = Triple(nameOf(m, null), m, known.firstOrNull { it.key == m }?.lastSeen ?: 0L) }
+        val offlineCount = quiet.size + gone.size
+        if (devicesOnly.isNotEmpty() || gone.isNotEmpty()) Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill(t("🟢 ${online.size} أونلاين", "🟢 ${online.size} online"), androidx.compose.ui.graphics.Color(0xFF1E8E3E))
+            Pill(t("⚪ $offlineCount أوفلاين", "⚪ $offlineCount offline"), MaterialTheme.colorScheme.outline)
         }
-        if (list.isNotEmpty()) Text(t("أونلاين دلوقتي", "Online now"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontWeight = FontWeight.Bold)
-        list.forEach { d ->
-            val unknown = !d.isSelf && !d.isGateway && !d.blocked && d.customName == null && known.firstOrNull { it.key == d.key }?.trusted != true
+        val note = when {
+            router.loggedIn != true -> t("أونلاين يعني بيسحب نت دلوقتي. عشان أعرف ده، سجّل دخول للراوتر من تبويب «الراوتر». لحد ما تسجّل، بعرض اللي متصل بالشبكة بس.",
+                "Online means using internet now. Sign in to the router so I can tell; until then this shows what is connected.")
+            hasCounters == false -> t("الراوتر بتاعك مش بيقول كل جهاز بيسحب قد إيه، فأونلاين هنا معناها متصل بالشبكة.", "Your router doesn't report each device's data use, so online here means connected.")
+            measuring && rates.isEmpty() -> t("بقيس مين بيسحب نت... ثواني.", "Measuring who is using data... a few seconds.")
+            measuring -> t("أونلاين = بيسحب نت دلوقتي. بيتحدث كل 6 ثواني.", "Online = using data now. Updates every 6 seconds.")
+            else -> null
+        }
+        if (note != null) Text(note, Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!canBlock && router.loggedIn) Text(t("عشان مفتاح النت جنب كل جهاز يشتغل، افتح «تغيير الإعدادات مباشرة من التطبيق» من الإعدادات.",
+            "To use the internet switch next to each device, turn on \"Change settings directly from the app\" in Settings."),
+            Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = Warn)
+        fun speed(bps: Double): String = (bps * 8 / 1_000_000).let { if (it >= 1) String.format(java.util.Locale.US, "%.1f Mb/s", it) else String.format(java.util.Locale.US, "%.0f kb/s", bps * 8 / 1000) }
+        var turnOff by remember { mutableStateOf<Pair<String, String>?>(null) } // mac, name
+        fun toggle(mac: String?, name: String, on: Boolean) {
+            if (mac == null) return
+            if (on) vm.setDeviceInternet(mac, name, true).invokeOnCompletion { vm.scanDevices() } else turnOff = mac to name
+        }
+        @Composable fun rowFor(d: Device) {
+            val m = Mac.normalize(d.mac)
+            val isBlocked = d.blocked || (m != null && m in blockedSet)
+            val unknown = !d.isSelf && !d.isGateway && !isBlocked && d.customName == null && known.firstOrNull { it.key == d.key }?.trusted != true
+            val r = rateOf(d)
+            val nm = d.customName ?: d.bestName ?: d.vendor ?: d.ip
             DeviceRow(d, unknown, onRename = { renaming = d },
-                onBlock = { if (canBlock && d.mac != null) blockAsk = d else go("device/${d.key}") }) { go("device/${d.key}") }
+                usage = if (r != null && r >= 2000.0) t("بيسحب دلوقتي ", "using now ") + speed(r) else null,
+                internetOn = if (d.isSelf || d.isGateway || m == null || !router.loggedIn) null else !isBlocked,
+                switchEnabled = canBlock,
+                onToggle = { on -> toggle(m, nm, on) }) { go("device/${d.key}") }
         }
-        if (offline.isNotEmpty()) {
-            Text(t("أوفلاين (اتوصلوا قبل كده ومش متصلين دلوقتي)", "Offline (connected before, not now)"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontWeight = FontWeight.Bold)
+        if (online.isNotEmpty()) {
+            Text(t("أونلاين (بيسحب نت دلوقتي)", "Online (using data now)"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontWeight = FontWeight.Bold)
+            online.forEach { rowFor(it) }
+        }
+        if (quiet.isNotEmpty() || gone.isNotEmpty()) Text(t("أوفلاين", "Offline"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontWeight = FontWeight.Bold)
+        if (quiet.isNotEmpty()) Text(t("متوصلين بالواي فاي بس مش بيسحبوا نت دلوقتي", "On the Wi-Fi but not using data now"),
+            Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        quiet.forEach { rowFor(it) }
+        if (gone.isNotEmpty()) {
+            Text(t("مش متصلين دلوقتي (اتوصلوا قبل كده)", "Not connected now (connected before)"),
+                Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val fmt = remember { java.text.SimpleDateFormat("d/M HH:mm", java.util.Locale.getDefault()) }
-            offline.values.sortedByDescending { it.third }.take(60).forEach { (name, mac, seen) ->
+            gone.values.sortedByDescending { it.third }.take(60).forEach { (name, mac, seen) ->
+                val isBlocked = mac != null && mac in blockedSet
                 AppCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(name, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(listOfNotNull(mac, if (seen > 0) t("آخر ظهور ", "last seen ") + fmt.format(java.util.Date(seen)) else null).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(listOfNotNull(if (isBlocked) t("محظور", "Blocked") else null, mac, if (seen > 0) t("آخر ظهور ", "last seen ") + fmt.format(java.util.Date(seen)) else null).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall, color = if (isBlocked) Danger else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Pill(t("أوفلاين", "offline"), MaterialTheme.colorScheme.outline)
+                        if (mac != null && router.loggedIn) androidx.compose.material3.Switch(checked = !isBlocked, enabled = canBlock, onCheckedChange = { on -> toggle(mac, name, on) })
                     }
                 }
             }
         }
+        turnOff?.let { (mac, nm) ->
+            ConfirmDialog(t("أقفل النت عن $nm؟", "Turn off internet for $nm?"), t("الجهاز ده هيتمنع من الإنترنت لحد ما ترجّع المفتاح يفتح تاني.", "This device loses internet until you switch it back on."),
+                t("اقفل", "Turn off"), danger = true,
+                onConfirm = { vm.setDeviceInternet(mac, nm, false).invokeOnCompletion { vm.scanDevices() } },
+                onDismiss = { turnOff = null })
+        }
         renaming?.let { d ->
             RenameDeviceDialog(vm, d.key, d.customName ?: d.bestName ?: "", d.ip, d.mac) { renaming = null }
-        }
-        blockAsk?.let { d ->
-            val nm = d.customName ?: d.bestName ?: d.vendor ?: d.ip
-            ConfirmDialog(t("حظر $nm", "Block $nm"), t("الجهاز ده هيتمنع من الإنترنت لحد ما تلغي الحظر من صفحته.", "This device loses internet until you unblock it on its page."),
-                t("احظر", "Block"), danger = true,
-                onConfirm = { vm.routerRun { st -> adapter!!.setBlocked(d.mac!!, nm, true); st.copy(message = "OK") }.invokeOnCompletion { vm.scanDevices() } },
-                onDismiss = { blockAsk = null })
         }
         if (bedtime) BedtimeDialog(
             devices = list.filter { !it.isSelf && !it.isGateway }.mapNotNull { d -> Mac.normalize(d.mac)?.let { it to (d.customName ?: d.bestName ?: d.vendor ?: d.ip) } }.distinctBy { it.first },
@@ -236,7 +283,8 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
 }
 
 @Composable
-private fun DeviceRow(d: Device, unknown: Boolean, onRename: () -> Unit, onBlock: () -> Unit, onClick: () -> Unit) {
+private fun DeviceRow(d: Device, unknown: Boolean, onRename: () -> Unit, usage: String? = null, internetOn: Boolean? = null, switchEnabled: Boolean = false,
+    onToggle: (Boolean) -> Unit = {}, onClick: () -> Unit) {
     AppCard(onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
@@ -251,19 +299,21 @@ private fun DeviceRow(d: Device, unknown: Boolean, onRename: () -> Unit, onBlock
                 Text(listOfNotNull(d.ip, d.vendor?.takeIf { d.bestName != null || d.customName != null },
                     d.bestName?.takeIf { d.customName != null && it != d.customName }).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                if (usage != null) Text(usage, style = MaterialTheme.typography.bodySmall, color = androidx.compose.ui.graphics.Color(0xFF1E8E3E), maxLines = 1)
             }
             if (!d.isSelf) IconButton(onClick = onRename) { Icon(Icons.Filled.Edit, t("غيّر الاسم", "Rename"), tint = MaterialTheme.colorScheme.primary) }
             when {
                 d.isGateway -> Pill(t("الراوتر", "Router"), MaterialTheme.colorScheme.primary)
-                d.blocked -> Pill(t("محظور", "Blocked"), Danger)
+                internetOn == false || d.blocked -> Pill(t("محظور", "Blocked"), Danger)
                 d.isNew -> Pill(t("جديد", "New"), Warn)
                 unknown -> Pill(t("مش معروف", "Unknown"), Warn)
             }
         }
-        if (unknown) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(t("مش متسمّي ولا معلّم إنه معروف. لو مش تبعك احظره.", "Not named or marked as known. Block it if it isn't yours."),
+        if (internetOn != null || unknown) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (unknown) t("مش متسمّي ولا معلّم إنه معروف. لو مش تبعك اقفل عنه النت.", "Not named or marked as known. Turn its internet off if it isn't yours.")
+                else t("النت للجهاز ده", "Internet for this device"),
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = onBlock) { Text(t("احظر", "Block"), color = Danger) }
+            if (internetOn != null) androidx.compose.material3.Switch(checked = internetOn, enabled = switchEnabled, onCheckedChange = onToggle)
         }
     }
 }

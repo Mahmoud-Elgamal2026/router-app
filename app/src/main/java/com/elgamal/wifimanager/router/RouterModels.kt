@@ -79,6 +79,8 @@ interface RouterAdapter {
     suspend fun wifi(): List<WifiConfig> = unsupported()
     suspend fun setWifi(id: String, ssid: String?, password: String?, hidden: Boolean?, channel: Int?, enabled: Boolean? = null): Unit = unsupported()
     suspend fun setBlocked(mac: String, name: String?, blocked: Boolean): Unit = unsupported()
+    /** MAC addresses the router currently blocks (empty when it can't say). */
+    suspend fun blockedMacs(): Set<String> = emptySet()
     suspend fun setPriority(mac: String, high: Boolean): Unit = unsupported()
     suspend fun wan(): WanInfo = unsupported()
     suspend fun reboot(): Unit = unsupported()
