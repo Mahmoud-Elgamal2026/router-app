@@ -211,6 +211,20 @@ private fun UpdateCard(vm: MainViewModel) {
     val tLatest = t("عندك آخر نسخة.", "You have the latest version.")
     val tPerm = t("اسمح لراوتري إنه يسطّب تطبيقات من الشاشة اللي فتحت، وبعدين ارجع واضغط «سطّب» تاني.", "Allow My Router to install apps on the screen that opened, then come back and press Install again.")
 
+    // With a token saved, look for a new version as soon as the section opens.
+    androidx.compose.runtime.LaunchedEffect(hasToken) {
+        if (hasToken && check == null) {
+            busy = true
+            val c = Updater.check(ctx); check = c; busy = false
+            when (c) {
+                is Updater.Check.UpToDate -> msg = true to tLatest
+                Updater.Check.BadToken -> msg = false to tBad
+                Updater.Check.NoAccess -> msg = false to tNoAccess
+                else -> {}
+            }
+        }
+    }
+
     fun startInstall(f: java.io.File) {
         if (!Updater.canInstall(ctx)) { msg = false to tPerm; Updater.openInstallPermission(ctx); return }
         Updater.install(ctx, f)
