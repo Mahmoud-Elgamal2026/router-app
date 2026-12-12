@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.elgamal.wifimanager.app.Updater
 import com.elgamal.wifimanager.data.AppSettings
 import com.elgamal.wifimanager.data.SecretBox
 import com.elgamal.wifimanager.ui.AppCard
@@ -120,9 +121,12 @@ fun SettingsScreen(vm: MainViewModel, go: (String) -> Unit) {
         SectionTitle(t("باقة الموبايل", "Mobile data bundle"))
         AppCard { SecondaryButton(t("استهلاك الباقة", "Data usage"), Modifier.fillMaxWidth()) { go("data") } }
 
+        SectionTitle(t("تحديث التطبيق", "App update"))
+        UpdateCard(vm)
+
         SectionTitle(t("عن التطبيق", "About"))
         AppCard {
-            Text(t("راوتري 1.1.0", "My Router 1.1.0"), fontWeight = FontWeight.Bold)
+            Text(t("راوتري", "My Router") + " " + Updater.currentVersion(vm.wa), fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Text(t("حدود أندرويد اللي لازم تعرفها:", "Android limits worth knowing:"), fontWeight = FontWeight.Medium)
             listOf(
@@ -183,5 +187,96 @@ private fun OuiCard(vm: MainViewModel) {
             }
         }
         status?.let { Text(it, color = if (it == failText) Warn else Good) }
+    }
+}
+
+@Composable
+private fun UpdateCard(vm: MainViewModel) {
+    val ctx = vm.wa
+    val scope = rememberCoroutineScope()
+    var hasToken by remember { mutableStateOf(Updater.hasToken(ctx)) }
+    var token by remember { mutableStateOf("") }
+    var check by remember { mutableStateOf<Updater.Check?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<Float?>(null) }
+    var msg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var file by remember { mutableStateOf<java.io.File?>(null) }
+
+    val tNoAccess = t("المفتاح مش شايف مشروع router-app. اعمل مفتاح جديد واختار المشروع ده في Repository access.", "The token can't see the router-app repo. Make a new one and pick that repo under Repository access.")
+    val tBad = t("المفتاح غلط أو صلاحيته خلصت. اعمل واحد جديد وحطه هنا.", "The token is wrong or expired. Make a new one and paste it here.")
+    val tNet = t("مقدرتش أوصل لجيت هاب دلوقتي. جرّب تاني بعد شوية.", "Couldn't reach GitHub right now. Try again shortly.")
+    val tOther = t("الملف اللي نزل متوقّع بمفتاح تاني، فمش هيتسطب فوق نسختك.", "The downloaded file is signed with another key, so it won't install over your version.")
+    val tOld = t("النسخة اللي نزلت مش أحدث من اللي عندك.", "The downloaded version isn't newer than yours.")
+    val tUnread = t("الملف اللي نزل باظ. جرّب تحمّله تاني.", "The download is damaged. Try again.")
+    val tPerm = t("اسمح لراوتري إنه يسطّب تطبيقات من الشاشة اللي فتحت، وبعدين ارجع واضغط «سطّب» تاني.", "Allow My Router to install apps on the screen that opened, then come back and press Install again.")
+
+    fun startInstall(f: java.io.File) {
+        if (!Updater.canInstall(ctx)) { msg = false to tPerm; Updater.openInstallPermission(ctx); return }
+        Updater.install(ctx, f)
+    }
+
+    AppCard {
+        Text(t("نسختك دلوقتي: ", "Your version: ") + Updater.currentVersion(ctx), fontWeight = FontWeight.Medium)
+        if (!hasToken) {
+            Text(t("عشان التطبيق يجيب التحديث من جيت هاب لوحده، محتاج مفتاح قراءة بس (token) لمشروع router-app، لأن المشروع خاص. اعمله مرة واحدة من جيت هاب وحطه هنا، وبيتحفظ مشفّر على الموبايل ده بس.",
+                "To fetch updates from GitHub by itself, the app needs a read-only token for the router-app repo, because the repo is private. Make it once on GitHub and paste it here. It's stored encrypted on this phone only."),
+                style = MaterialTheme.typography.bodySmall)
+            Text(t("في جيت هاب: Settings ← Developer settings ← Fine-grained tokens ← Generate new token. في Repository access اختار router-app بس، وفي Permissions خلي Contents على Read-only.",
+                "On GitHub: Settings → Developer settings → Fine-grained tokens → Generate new token. Under Repository access pick only router-app, and under Permissions set Contents to Read-only."),
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+            OutlinedTextField(token, { token = it.trim() }, label = { Text("GitHub token") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+            SecondaryButton(t("حفظ المفتاح", "Save token"), enabled = token.length >= 20) {
+                Updater.saveToken(ctx, token); token = ""; hasToken = true; check = null; msg = null
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton(if (busy && progress == null) "..." else t("دوّر على تحديث", "Check for update"), enabled = !busy) {
+                    busy = true; msg = null; file = null
+                    scope.launch {
+                        val c = Updater.check(ctx); check = c; busy = false
+                        when (c) {
+                            is Updater.Check.UpToDate -> msg = true to t("عندك آخر نسخة.", "You have the latest version.")
+                            Updater.Check.BadToken -> msg = false to tBad
+                            Updater.Check.NoAccess -> msg = false to tNoAccess
+                            is Updater.Check.Failed -> msg = false to tNet
+                            else -> {}
+                        }
+                    }
+                }
+                SecondaryButton(t("امسح المفتاح", "Remove token"), enabled = !busy) {
+                    Updater.clearToken(ctx); hasToken = false; check = null; msg = null; file = null
+                }
+            }
+            val c = check
+            if (c is Updater.Check.Available) {
+                Text(t("فيه نسخة جديدة: ", "New version: ") + c.release.version + (if (c.release.size > 0) "  (${c.release.size / 1_000_000} MB)" else ""),
+                    fontWeight = FontWeight.Bold, color = Good, modifier = Modifier.padding(top = 6.dp))
+                c.release.notes.takeIf { it.isNotBlank() }?.let { Text(it.take(400), style = MaterialTheme.typography.bodySmall) }
+                val f = file
+                if (f == null) {
+                    SecondaryButton(progress?.let { t("بيحمّل ", "Downloading ") + "${(it * 100).toInt()}%" } ?: t("حمّل وسطّب", "Download and install"), enabled = !busy) {
+                        busy = true; msg = null; progress = 0f
+                        scope.launch {
+                            try {
+                                val got = Updater.download(ctx, c.release) { p -> progress = p }
+                                when (Updater.verify(ctx, got)) {
+                                    Updater.Verify.OK -> { file = got; startInstall(got) }
+                                    Updater.Verify.OTHER_KEY -> msg = false to tOther
+                                    Updater.Verify.NOT_NEWER -> msg = false to tOld
+                                    else -> msg = false to tUnread
+                                }
+                            } catch (e: Exception) {
+                                msg = false to tNet
+                            }
+                            busy = false; progress = null
+                        }
+                    }
+                } else {
+                    SecondaryButton(t("سطّب", "Install")) { startInstall(f) }
+                }
+            }
+        }
+        msg?.let { (ok, text) -> Text(text, color = if (ok) Good else Warn, modifier = Modifier.padding(top = 4.dp)) }
     }
 }
