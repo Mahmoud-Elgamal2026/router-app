@@ -31,7 +31,21 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon testDebugUnitTest
 
+      - name: Decode signing key
+        env:
+          KS_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "RELEASE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No RELEASE_KEYSTORE_B64 secret, signing with a temporary debug key"
+          fi
+
       - name: Build APK
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Rename APK
