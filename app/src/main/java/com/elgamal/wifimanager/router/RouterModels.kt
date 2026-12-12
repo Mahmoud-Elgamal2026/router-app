@@ -74,6 +74,8 @@ interface RouterAdapter {
 
     suspend fun login(username: String, password: String)
     suspend fun logout() {}
+    /** A light read that keeps the router from closing an idle session. True if the session is still open. */
+    suspend fun keepAlive(): Boolean = loggedIn
     suspend fun info(): RouterInfo = RouterInfo(null, null, null)
     suspend fun devices(): List<RouterDevice> = unsupported()
     suspend fun wifi(): List<WifiConfig> = unsupported()

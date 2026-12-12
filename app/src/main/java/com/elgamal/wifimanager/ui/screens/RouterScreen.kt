@@ -220,7 +220,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
             val blockedSet by vm.blockedMacs.collectAsState()
             val toggleMsg by vm.toggleMsg.collectAsState()
             var cutOff by remember { mutableStateOf<Pair<String, String>?>(null) } // mac, name
-            LaunchedEffect(loggedIn) { if (loggedIn) vm.pollRouterDevices() }
+            LaunchedEffect(loggedIn) { if (loggedIn) { vm.pollRouterDevices(); vm.startRouterKeepAlive() } }
             AppCard {
                 if (Capability.BLOCK in adapter?.capabilities.orEmpty()) Text(t("المفتاح جنب كل جهاز: مفتوح = النت شغال، مقفول = محظور من النت. تقدر ترجّعه في أي وقت.",
                     "The switch next to each device: on = internet works, off = blocked. You can switch it back any time."),
@@ -860,7 +860,10 @@ private fun tuneWrites(i: TuneItem, value: String): List<Pair<TuneField, String>
 @Composable
 private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
     val st by vm.tune.collectAsState()
-    var picked by remember(st.items) { mutableStateOf(st.items.filter { it.status == TuneStatus.CHANGE && it.preselect }.map { it.id }.toSet()) }
+    var picked by remember(st.items) { mutableStateOf(st.items.filter { it.status == TuneStatus.CHANGE }.map { it.id }.toSet()) }
+    // the check runs by itself as soon as the router is open; no separate step
+    val routerIn = vm.router.collectAsState().value.loggedIn
+    androidx.compose.runtime.LaunchedEffect(routerIn) { if (routerIn && !st.scanned && !st.busy) vm.tuneScan() }
     var confirmApply by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<TuneItem?>(null) }
@@ -913,10 +916,17 @@ private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(8.dp))
-        if (!st.scanned) PrimaryButton(t("افحص إعدادات الراوتر", "Check router settings"), Modifier.fillMaxWidth(), enabled = !st.busy) { vm.tuneScan() }
+        if (!st.scanned) PrimaryButton(if (st.busy) t("بفحص الراوتر...", "Checking the router...") else t("افحص إعدادات الراوتر", "Check router settings"), Modifier.fillMaxWidth(), enabled = !st.busy) { vm.tuneScan() }
         else {
             val n = changes.count { it.id in picked }
-            if (changes.isNotEmpty()) PrimaryButton(t("طبّق المختار ($n)", "Apply selected ($n)"), Modifier.fillMaxWidth(), enabled = !st.busy && n > 0) { confirmApply = true }
+            if (changes.isNotEmpty()) {
+                PrimaryButton(t("صلّح كل حاجة ($n)", "Fix everything ($n)"), Modifier.fillMaxWidth(), enabled = !st.busy && n > 0) {
+                    vm.tuneApply(st.items.filter { it.status == TuneStatus.CHANGE && it.id in picked }.map { it.id }.toSet())
+                }
+                Text(t("بحفظ الإعدادات القديمة الأول، ومش بغيّر أي باسورد. الواي فاي ممكن يفصل دقيقة وهو بيطبّق.",
+                    "I save the old settings first and change no password. Wi-Fi may drop for a minute while it applies."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else Text(t("مفيش حاجة محتاجة تتصلّح في الإعدادات اللي راوترك بيفتحها.", "Nothing needs fixing in the settings your router opens to the app."), color = Good)
             Spacer(Modifier.height(6.dp))
             SecondaryButton(t("افحص تاني", "Check again")) { vm.tuneScan() }
             if (st.items.any { it.status == TuneStatus.UNSUPPORTED }) {

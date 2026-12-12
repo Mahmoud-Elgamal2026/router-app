@@ -30,7 +30,7 @@ private val NEVER_TOUCH = Regex("(?i)tr069|tr-069|cwmp|acs")
 private val KNOWN_VIEWS = listOf(
     "homePage", "localNetStatus", "statusMgr", "accountMgr", "wlanBasic", "wlanAdvanced", "wlanSecurity", "wlanSsid",
     "wlanSSID", "wlanChannel", "wlanWPS", "wlanWps", "wps", "wlanBandSteering", "bandSteering", "wlanMacFilter",
-    "wlanAccessControl", "macFilter", "accessControl", "parentCtrl", "parentalCtrl", "firewall", "filterCriteria",
+    "wlanAccessControl", "wlanAcl", "wlanACL", "macAcl", "MACFilter", "macFilterConf", "firewallMacFilter", "filterMac", "macFilter", "accessControl", "parentCtrl", "parentalCtrl", "firewall", "filterCriteria",
     "upnp", "dns", "dnsMgr", "lanMgr", "lanMgrIpv4", "lanIpv4", "dhcpServer", "lanConfig", "remoteMgr", "serviceCtrl",
     "portForward", "dmz", "ddns", "alg", "wanStatus", "internetStatus", "ethWanStatus", "dslWanStatus", "wlanGuest",
     "wlanSchedule", "timeMgr", "sysMgr", "devMgr", "loginTimeoutMgr", "networkDiag"
@@ -427,7 +427,12 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: ""}")
         if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code}")
         if (err != null && err != "SUCC" && err.isNotBlank()) {
-            if (err.contains("SessionTimeout", true)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
+            if (err.contains("SessionTimeout", true)) {
+                // This router answers SessionTimeout for a page it doesn't let this account use, too;
+                // only call the session over if a plain status read says so.
+                if (runCatching { confirmLua() }.getOrDefault(false)) throw RouterException(FailReason.HTTP_ERROR, "$tag: refused")
+                loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED)
+            }
             throw RouterException(FailReason.HTTP_ERROR, err)
         }
         Regex("<_sessionTOKEN>([^<]+)</_sessionTOKEN>").find(r.body)?.groupValues?.get(1)?.let { sessionToken = it }
@@ -518,7 +523,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     private suspend fun macFilterPage(): Pair<String, String>? {
         if (blockSupportState != null) return macPage
         runCatching { discoverPages() }.onFailure { if (it is RouterException && it.reason == FailReason.SESSION_EXPIRED) throw it }
-        val re = Regex("(?i)macfilter|mac_filter|filtermac|wlanmac|accesscontrol|accessctrl")
+        val re = Regex("(?i)macfilter|mac_filter|filtermac|wlanmac|accesscontrol|accessctrl|wlan_?acl|macacl|aclconf")
         val cands = PageMap.all().filter { (v, t) -> v.isNotEmpty() && re.containsMatchIn(t) && !NEVER_TOUCH.containsMatchIn(t) }
         for ((v, t) in cands) {
             if (readQuiet(v, t) != null) {
@@ -605,6 +610,15 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         try { http.postForm("/?_type=loginData&_tag=logout_entry", mapOf("IF_LogOff" to "1", "_sessionTOKEN" to (sessionToken ?: ""))) } catch (_: Exception) {}
         loggedIn = false
         http.clearCookies()
+    }
+
+    override suspend fun keepAlive(): Boolean {
+        if (!loggedIn) return false
+        val ok = runCatching {
+            if (mode == Mode.GCH) http.get("/template.gch", ajax).let { it.ok && !ZteLogin.looksLikeLoginPage(it.body) } else confirmLua()
+        }.getOrDefault(true) // a network hiccup isn't a sign-out
+        if (!ok) loggedIn = false
+        return ok
     }
 
     override suspend fun dumpPages(): Map<String, String> {

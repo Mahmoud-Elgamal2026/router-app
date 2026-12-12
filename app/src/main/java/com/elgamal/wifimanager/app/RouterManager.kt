@@ -79,10 +79,16 @@ class RouterManager(private val context: Context, private val store: Store) {
     /** Recreate the adapter, e.g. after the experimental-writes switch changed. */
     fun reset() { adapter = null; adapterFor = null }
 
+    /** True after the user taps «خروج»; until then the app keeps itself signed in to the router. */
+    @Volatile var signedOut = false
+        private set
+    fun markSignedOut() { signedOut = true }
+
     suspend fun login(p: RouterProfile, password: String?): RouterAdapter = mutex.withLock {
         val a = adapterFor(fixKind(p))
         val pass = password ?: savedPassword(p) ?: throw RouterException(FailReason.WRONG_PASSWORD, "no password")
         a.login(p.username, pass)
+        signedOut = false
         a
     }
 
@@ -94,6 +100,7 @@ class RouterManager(private val context: Context, private val store: Store) {
         val a = adapterFor(fixKind(p))
         if (a is ZteH188aAdapter) a.alternate = true
         try { a.login(username.trim(), password) } finally { if (a is ZteH188aAdapter) a.alternate = false }
+        signedOut = false
         a
     }
 
@@ -133,13 +140,27 @@ class RouterManager(private val context: Context, private val store: Store) {
         val p = active() ?: return null
         val a = adapterFor(p)
         if (a.loggedIn) return a
-        val pass = savedPassword(p) ?: return null
-        return try { login(p, pass) } catch (e: RouterException) { null }
+        if (signedOut) return null
+        // The router closed the session by itself: sign in again quietly, with the saved password,
+        // or with the sign-in the router page inside the app still holds.
+        savedPassword(p)?.let { pass -> runCatching { login(p, pass) }.getOrNull()?.let { return it } }
+        if (a is ZteH188aAdapter && runCatching { a.useBrowserSession() }.getOrDefault(false)) return a
+        return null
+    }
+
+    /** Called every minute or so while the app is open: keeps the session open, and reopens it if the router closed it. */
+    suspend fun keepAlive(): Boolean {
+        if (signedOut) return false
+        val a = current() ?: return false
+        if (a.loggedIn && runCatching { a.keepAlive() }.getOrDefault(true)) return true
+        return ensureLoggedIn() != null
     }
 
     suspend fun useBrowserSession(p: RouterProfile): Boolean {
         val a = adapterFor(fixKind(p))
-        return a is ZteH188aAdapter && a.useBrowserSession()
+        val ok = a is ZteH188aAdapter && a.useBrowserSession()
+        if (ok) signedOut = false
+        return ok
     }
 
     /** Keep the very first Wi-Fi settings so the user can go back to them later. */

@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +47,7 @@ private val tabs = listOf(
     Tab("devices", Icons.Filled.Devices, "الأجهزة", "Devices"),
     Tab("speed", Icons.Filled.Speed, "السرعة", "Speed"),
     Tab("router", Icons.Filled.Router, "الراوتر", "Router"),
+    Tab("update", Icons.Filled.SystemUpdate, "تحديث", "Update"),
     Tab("settings", Icons.Filled.Settings, "الإعدادات", "Settings")
 )
 
@@ -110,6 +112,7 @@ fun AppRoot(vm: MainViewModel, startRoute: String?) {
             composable("speed") { SpeedScreen(vm) }
             composable("router") { RouterScreen(vm, go) }
             composable("settings") { SettingsScreen(vm, go) }
+            composable("update") { com.elgamal.wifimanager.ui.screens.UpdateScreen(vm) }
             composable("channels") { ChannelScreen(vm, back, go) }
             composable("survey") { WalkSurveyScreen(vm, back) }
             composable("diagnostics") { DiagnosticsScreen(vm, back, go) }

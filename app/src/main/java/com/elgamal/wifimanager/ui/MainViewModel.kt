@@ -29,6 +29,7 @@ import com.elgamal.wifimanager.router.RouterInfo
 import com.elgamal.wifimanager.router.WanInfo
 import com.elgamal.wifimanager.router.WifiConfig
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -223,7 +224,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val gen = routerGen
         _router.value = _router.value.copy(busy = true, error = null, message = null)
         val next = try {
-            block(_router.value).copy(busy = false)
+            try { block(_router.value).copy(busy = false) }
+            catch (e: RouterException) {
+                // the router closed the session by itself: sign in again quietly and do it once more
+                if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED && wa.routers.ensureLoggedIn() != null) block(_router.value).copy(busy = false)
+                else throw e
+            }
         } catch (e: RouterException) {
             _router.value.copy(busy = false, error = e, loggedIn = wa.routers.current()?.loggedIn == true)
         } catch (e: IllegalArgumentException) {
@@ -281,9 +287,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Reads the router's device list again and works out how fast each device is using data. */
     fun pollRouterDevices() = viewModelScope.launch {
-        val a = wa.routers.current() ?: return@launch
-        if (!a.loggedIn) return@launch
-        val devs = try { a.devices() } catch (e: Exception) { return@launch }
+        var a = wa.routers.current() ?: return@launch
+        if (!a.loggedIn) a = wa.routers.ensureLoggedIn() ?: return@launch
+        val devs = try { a.devices() } catch (e: Exception) {
+            if (e is RouterException && e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) {
+                a = wa.routers.ensureLoggedIn() ?: return@launch
+                try { a.devices() } catch (e2: Exception) { return@launch }
+            } else return@launch
+        }
         val now = System.currentTimeMillis()
         val rates = HashMap<String, Double>()
         var any = false
@@ -299,7 +310,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _hasCounters.value = any
         if (Capability.BLOCK in a.capabilities) runCatching { a.blockedMacs() }.getOrNull()?.let { _blocked.value = it }
         if (rates.isNotEmpty() || _rates.value.isEmpty()) _rates.value = rates
-        if (devs.isNotEmpty()) _router.value = _router.value.copy(devices = devs)
+        if (devs.isNotEmpty()) _router.value = _router.value.copy(devices = withNames(devs))
+    }
+
+    private val netNames = java.util.concurrent.ConcurrentHashMap<String, String>() // ip -> name ("" = none)
+
+    /** Devices the router gives no name for: ask the network (the router's own name lookup) once per address. */
+    private suspend fun withNames(devs: List<com.elgamal.wifimanager.router.RouterDevice>): List<com.elgamal.wifimanager.router.RouterDevice> {
+        val missing = devs.mapNotNull { d -> d.ip?.takeIf { d.name == null && !netNames.containsKey(it) } }.distinct().take(20)
+        if (missing.isNotEmpty()) kotlinx.coroutines.coroutineScope {
+            missing.map { ip ->
+                async(kotlinx.coroutines.Dispatchers.IO) {
+                    val n = kotlinx.coroutines.withTimeoutOrNull(2500) {
+                        runCatching { java.net.InetAddress.getByName(ip).canonicalHostName }.getOrNull()
+                    }
+                    netNames[ip] = n?.takeIf { it != ip && !it.first().isDigit() }
+                        ?.substringBefore('.')?.takeIf { it.isNotBlank() && !it.equals("localhost", true) } ?: ""
+                }
+            }.forEach { it.await() }
+        }
+        return devs.map { d -> if (d.name == null) d.ip?.let { netNames[it] }?.takeIf { it.isNotEmpty() }?.let { d.copy(name = it) } ?: d else d }
     }
 
     fun setRouterMessage(m: String?) { _router.value = _router.value.copy(message = m, error = null) }
@@ -311,7 +341,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val wifi = try { a.wifi() } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e; emptyList() }
         val devs = try { a.devices() } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e; emptyList() }
         val wan = try { a.wan() } catch (e: RouterException) { if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e; null }
-        s.copy(loggedIn = true, info = info, wifi = wifi, devices = devs, wan = wan)
+        s.copy(loggedIn = true, info = info, wifi = wifi, devices = withNames(devs), wan = wan)
     }
 
     /**
@@ -320,9 +350,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun signOut() {
         val a = wa.routers.current()
+        wa.routers.markSignedOut()
         wa.routers.reset()
         routerLoggedOut()
         if (a != null) viewModelScope.launch { runCatching { kotlinx.coroutines.withTimeoutOrNull(8000) { a.logout() } } }
+    }
+
+    private var keepAliveJob: kotlinx.coroutines.Job? = null
+
+    /** While the router screen is open and signed in, keep the router from closing the session; reopen it quietly if it did. */
+    fun startRouterKeepAlive() {
+        if (keepAliveJob?.isActive == true) return
+        keepAliveJob = viewModelScope.launch {
+            while (true) {
+                delay(45_000)
+                if (wa.routers.signedOut) break
+                if (!_router.value.loggedIn) continue
+                val ok = runCatching { wa.routers.keepAlive() }.getOrDefault(true)
+                if (!ok && !wa.routers.signedOut) _router.value = _router.value.copy(loggedIn = false)
+            }
+        }
     }
 
     fun routerLoggedOut() { routerGen++; _router.value = RouterState(rev = _router.value.rev + 1); _tune.value = TuneState(backupTime = tuneBackup().first) }
@@ -350,7 +397,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun tuneRun(block: suspend () -> TuneState) {
         _tune.value = _tune.value.copy(busy = true, error = null, restored = null)
-        _tune.value = try { block().copy(busy = false, backupTime = tuneBackup().first) } catch (e: RouterException) {
+        _tune.value = try {
+            try { block().copy(busy = false, backupTime = tuneBackup().first) }
+            catch (e: RouterException) {
+                if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED && wa.routers.ensureLoggedIn() != null) block().copy(busy = false, backupTime = tuneBackup().first)
+                else throw e
+            }
+        } catch (e: RouterException) {
             _tune.value.copy(busy = false, error = e)
         } catch (e: Exception) {
             _tune.value.copy(busy = false, error = RouterException(com.elgamal.wifimanager.router.FailReason.HTTP_ERROR, e.message))

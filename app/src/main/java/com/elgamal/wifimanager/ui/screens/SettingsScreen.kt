@@ -37,6 +37,7 @@ import com.elgamal.wifimanager.data.SecretBox
 import com.elgamal.wifimanager.ui.AppCard
 import com.elgamal.wifimanager.ui.MainViewModel
 import com.elgamal.wifimanager.ui.SecondaryButton
+import com.elgamal.wifimanager.ui.PrimaryButton
 import com.elgamal.wifimanager.ui.SectionTitle
 import com.elgamal.wifimanager.ui.SubScreen
 import com.elgamal.wifimanager.ui.t
@@ -121,9 +122,6 @@ fun SettingsScreen(vm: MainViewModel, go: (String) -> Unit) {
         SectionTitle(t("باقة الموبايل", "Mobile data bundle"))
         AppCard { SecondaryButton(t("استهلاك الباقة", "Data usage"), Modifier.fillMaxWidth()) { go("data") } }
 
-        SectionTitle(t("تحديث التطبيق", "App update"))
-        UpdateCard(vm)
-
         SectionTitle(t("عن التطبيق", "About"))
         AppCard {
             Text(t("راوتري", "My Router") + " " + Updater.currentVersion(vm.wa), fontWeight = FontWeight.Bold)
@@ -187,6 +185,14 @@ private fun OuiCard(vm: MainViewModel) {
             }
         }
         status?.let { Text(it, color = if (it == failText) Warn else Good) }
+    }
+}
+
+/** The «تحديث» tab: opens, looks for the newest version by itself, and one button updates to it. */
+@Composable
+fun UpdateScreen(vm: MainViewModel) {
+    com.elgamal.wifimanager.ui.SubScreen(t("تحديث التطبيق", "App update"), null) {
+        UpdateCard(vm)
     }
 }
 
@@ -270,7 +276,7 @@ private fun UpdateCard(vm: MainViewModel) {
                 c.release.notes.takeIf { it.isNotBlank() }?.let { Text(it.take(400), style = MaterialTheme.typography.bodySmall) }
                 val f = file
                 if (f == null) {
-                    SecondaryButton(progress?.let { t("بيحمّل ", "Downloading ") + "${(it * 100).toInt()}%" } ?: t("حمّل وسطّب", "Download and install"), enabled = !busy) {
+                    PrimaryButton(progress?.let { t("بيحمّل ", "Downloading ") + "${(it * 100).toInt()}%" } ?: t("حدّث لآخر نسخة", "Update to the latest version"), Modifier.fillMaxWidth(), enabled = !busy) {
                         busy = true; msg = null; progress = 0f
                         scope.launch {
                             try {
