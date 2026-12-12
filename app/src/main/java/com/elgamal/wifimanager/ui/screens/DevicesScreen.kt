@@ -216,6 +216,8 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
         if (!canBlock && router.loggedIn) Text(t("عشان مفتاح النت جنب كل جهاز يشتغل، افتح «تغيير الإعدادات مباشرة من التطبيق» من الإعدادات.",
             "To use the internet switch next to each device, turn on \"Change settings directly from the app\" in Settings."),
             Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = Warn)
+        val toggleMsg by vm.toggleMsg.collectAsState()
+        toggleMsg?.let { (ok, msg) -> Text(msg, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = if (ok) Good else Danger, fontWeight = FontWeight.Medium) }
         fun speed(bps: Double): String = (bps * 8 / 1_000_000).let { if (it >= 1) String.format(java.util.Locale.US, "%.1f Mb/s", it) else String.format(java.util.Locale.US, "%.0f kb/s", bps * 8 / 1000) }
         var turnOff by remember { mutableStateOf<Pair<String, String>?>(null) } // mac, name
         fun toggle(mac: String?, name: String, on: Boolean) {

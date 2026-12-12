@@ -248,12 +248,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val blockedMacs: StateFlow<Set<String>> = _blocked.asStateFlow()
 
     /** The on/off switch next to a device: off blocks its internet on the router, on unblocks it. */
+    private val _toggleMsg = MutableStateFlow<Pair<Boolean, String>?>(null)
+    /** Result of the last internet on/off switch: (worked, Arabic text). */
+    val toggleMsg: StateFlow<Pair<Boolean, String>?> = _toggleMsg.asStateFlow()
+
     fun setDeviceInternet(mac: String, name: String?, on: Boolean) = routerRun { st ->
-        val a = wa.routers.current() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
-        val m = com.elgamal.wifimanager.core.Mac.normalize(mac) ?: mac
-        a.setBlocked(m, name, !on)
-        _blocked.value = runCatching { a.blockedMacs() }.getOrDefault(if (on) _blocked.value - m else _blocked.value + m)
-        st.copy(message = if (on) "OK" else "OK")
+        val label = name ?: mac
+        _toggleMsg.value = null
+        try {
+            val a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            val m = com.elgamal.wifimanager.core.Mac.normalize(mac) ?: mac
+            a.setBlocked(m, name, !on)
+            delay(800)
+            val now = runCatching { a.blockedMacs() }.getOrNull()
+            _blocked.value = now ?: (if (on) _blocked.value - m else _blocked.value + m)
+            val worked = now == null || (m in now) == !on
+            _toggleMsg.value = worked to when {
+                !worked -> "الراوتر قبل الأمر بس لسه مش ظاهر في قايمة الحظر. افتح صفحة الراوتر واتأكد إن فلتر الـ MAC شغال."
+                on -> "رجعت النت لـ $label."
+                else -> "فصلت النت عن $label. تقدر ترجّعه من نفس المفتاح."
+            }
+        } catch (e: com.elgamal.wifimanager.router.RouterException) {
+            _toggleMsg.value = false to (when (e.reason) {
+                com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED -> "الجلسة مع الراوتر خلصت. ادخل للراوتر تاني وجرّب."
+                com.elgamal.wifimanager.router.FailReason.NOT_SUPPORTED -> "الراوتر ده مش بيقبل الحظر من التطبيق. احظره من صفحة الراوتر."
+                else -> "الراوتر رفض الأمر" + (e.message?.let { ": $it" } ?: ".")
+            })
+            throw e
+        }
+        st
     }
 
     /** Reads the router's device list again and works out how fast each device is using data. */
@@ -373,6 +396,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val after = a.tunePages()
             chosen.forEach { c -> if (results[c.id] != false) results[c.id] = com.elgamal.wifimanager.router.RouterTuner.confirmed(after, c.field!!, c.suggested!!) }
             TuneState(items = tuneItems(a), results = results, scanned = true)
+        }
+    }
+
+    /** A value the user picked for one setting (or a few that go together, like two DNS servers). Old values are saved first. */
+    fun tuneSet(item: com.elgamal.wifimanager.router.TuneItem, changes: List<Pair<com.elgamal.wifimanager.router.TuneField, String>>) = viewModelScope.launch {
+        tuneRun {
+            val a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            val old = tuneBackup().second
+            saveTuneBackup(old + changes.map { it.first }.filter { f -> old.none { it.sameSpot(f) } })
+            var ok = true
+            try { a.writeFields(changes) } catch (e: RouterException) {
+                if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e
+                ok = false
+            }
+            delay(1500)
+            val after = a.tunePages()
+            if (ok) ok = changes.all { (f, v) -> com.elgamal.wifimanager.router.RouterTuner.confirmed(after, f, v) }
+            TuneState(items = tuneItems(a), results = mapOf(item.id to ok), scanned = true)
         }
     }
 

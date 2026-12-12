@@ -68,7 +68,9 @@ data class TuneItem(
     /** network name for per-SSID items, congestion % for channels */
     val label: String? = null,
     /** ticked by default (UPnP isn't, because games may need it) */
-    val preselect: Boolean = true
+    val preselect: Boolean = true,
+    /** a second value that is set together with [field], like the second DNS server */
+    val alt: TuneField? = null
 ) {
     val id get() = key.name + (label?.let { ":$it" } ?: "") + (field?.instId?.let { "@$it" } ?: "")
 }
@@ -192,7 +194,16 @@ object RouterTuner {
         // --- advice only ---
         val knownIssue = SecurityCheck.matchFirmware(model, firmware).isNotEmpty()
         out.add(TuneItem(TuneKey.FIRMWARE, firmware, status = if (knownIssue) TuneStatus.INFO else if (firmware == null) TuneStatus.UNSUPPORTED else TuneStatus.OK))
-        out.add(TuneItem(TuneKey.DNS, wanDns, status = if (wanDns == null) TuneStatus.UNSUPPORTED else TuneStatus.INFO))
+        // DNS handed to your devices by the router's DHCP server, when that page shows it
+        val all = fields(pages)
+        val dns1 = all.firstOrNull { Regex("(?i)(dnsserver1|dns1|primarydns(server)?|dnsserver_?1|landns1)").matches(it.name) }
+            ?: all.firstOrNull { Regex("(?i)dnsservers?").matches(it.name) && it.value.contains(",") }
+        val dns2 = dns1?.let { d -> all.firstOrNull { Regex("(?i)(dnsserver2|dns2|secondarydns(server)?|dnsserver_?2|landns2)").matches(it.name) && it.tag == d.tag && it.instId == d.instId } }
+        out.add(when {
+            dns1 != null -> TuneItem(TuneKey.DNS, listOfNotNull(dns1.value.ifBlank { null }, dns2?.value?.ifBlank { null }).joinToString(", ").ifBlank { wanDns }, field = dns1, alt = dns2, status = TuneStatus.OK)
+            wanDns == null -> TuneItem(TuneKey.DNS, null, status = TuneStatus.UNSUPPORTED)
+            else -> TuneItem(TuneKey.DNS, wanDns, status = TuneStatus.INFO)
+        })
         out.add(TuneItem(TuneKey.ADMIN_PASSWORD, null, status = when (adminPasswordWeak) { true -> TuneStatus.INFO; false -> TuneStatus.OK; null -> TuneStatus.UNSUPPORTED }))
         return out
     }

@@ -24,7 +24,10 @@ private val TUNE_PAGES = listOf(
     "upnp" to "app_upnp_lua.lua",
     "upnpConf" to "upnp_upnpconf_lua.lua",
     "remoteMgr" to "devmgr_remotemgr_lua.lua",
-    "serviceCtrl" to "firewall_svcctrl_lua.lua"
+    "serviceCtrl" to "firewall_svcctrl_lua.lua",
+    "lanMgrIpv4" to "lan_dhcpserver_lua.lua",
+    "dhcpServer" to "lan_lanconfig_lua.lua",
+    "dnsConf" to "dns_dnsconf_lua.lua"
 )
 
 class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) : RouterAdapter {
@@ -44,7 +47,9 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         get() = buildSet {
             add(Capability.DEVICES); add(Capability.WIFI_READ); add(Capability.WAN_INFO); add(Capability.FIRMWARE_INFO)
             add(Capability.PAGE_ASSISTANT); add(Capability.REBOOT); add(Capability.FACTORY_RESET)
-            if (experimentalWrites) { add(Capability.WIFI_WRITE); add(Capability.CHANNEL_WRITE); add(Capability.GUEST); add(Capability.BLOCK); add(Capability.PAUSE) }
+            // blocking a device is one entry in the router's MAC filter list and is undone by deleting it, so it's always on
+            add(Capability.BLOCK); add(Capability.PAUSE)
+            if (experimentalWrites) { add(Capability.WIFI_WRITE); add(Capability.CHANNEL_WRITE); add(Capability.GUEST) }
             // Per-device speed priority and per-device usage are not offered by the H188A firmware as far as public sources show.
         }
 
@@ -339,7 +344,6 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
 
     override suspend fun setBlocked(mac: String, name: String?, blocked: Boolean) {
         requireLogin()
-        if (!experimentalWrites) unsupported()
         val m = Mac.normalize(mac)
         if (!blocked) {
             // Unblock = delete this device's own entry from the router's MAC filter list.

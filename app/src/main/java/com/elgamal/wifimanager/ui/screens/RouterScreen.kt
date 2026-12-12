@@ -16,6 +16,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,6 +78,7 @@ import com.elgamal.wifimanager.router.WifiConfig
 import com.elgamal.wifimanager.ui.AppCard
 import com.elgamal.wifimanager.ui.ConfirmDialog
 import com.elgamal.wifimanager.router.TuneItem
+import com.elgamal.wifimanager.router.TuneField
 import com.elgamal.wifimanager.router.TuneKey
 import com.elgamal.wifimanager.router.TuneStatus
 import com.elgamal.wifimanager.ui.DangerButton
@@ -215,7 +217,15 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                 RenameDeviceDialog(vm, d.mac, k?.customName ?: d.name ?: "", d.ip, d.mac) { renaming = null }
             }
             SectionTitle(t("الأجهزة المتصلة (${state.devices.size})", "Connected devices (${state.devices.size})"))
+            val blockedSet by vm.blockedMacs.collectAsState()
+            val toggleMsg by vm.toggleMsg.collectAsState()
+            var cutOff by remember { mutableStateOf<Pair<String, String>?>(null) } // mac, name
+            LaunchedEffect(loggedIn) { if (loggedIn) vm.pollRouterDevices() }
             AppCard {
+                Text(t("المفتاح جنب كل جهاز: مفتوح = النت شغال، مقفول = محظور من النت. تقدر ترجّعه في أي وقت.",
+                    "The switch next to each device: on = internet works, off = blocked. You can switch it back any time."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                toggleMsg?.let { (ok, msg) -> Text(msg, color = if (ok) Good else Danger, fontWeight = FontWeight.Medium) }
                 if (state.devices.isEmpty()) Text(t("القايمة فاضية أو مش متاحة في النسخة دي.", "The list is empty or not available on this firmware."))
                 state.devices.sortedByDescending { it.active }.take(40).forEach { d ->
                     val known = knownDevices.firstOrNull { it.key == d.mac } ?: d.ip?.let { ip -> knownDevices.firstOrNull { it.key == "ip:$ip" } }
@@ -228,11 +238,21 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                         }
                         IconButton(onClick = { renaming = d }) { Icon(Icons.Filled.Edit, t("غيّر الاسم", "Rename"), tint = MaterialTheme.colorScheme.primary) }
                         if (!d.active) Pill(t("مش متصل", "offline"), MaterialTheme.colorScheme.outline)
-                        TextButton(onClick = {
-                            if (Capability.BLOCK in adapter?.capabilities.orEmpty()) go("device/${d.mac}") else go("routerweb/block:${d.mac}")
-                        }) { Text(t("حظر", "Block"), color = Danger) }
+                        val m = com.elgamal.wifimanager.core.Mac.normalize(d.mac)
+                        val nm = known?.customName ?: d.name ?: maker ?: d.mac
+                        if (m != null && Capability.BLOCK in adapter?.capabilities.orEmpty()) Switch(checked = m !in blockedSet, enabled = !state.busy, onCheckedChange = { on ->
+                            if (on) vm.setDeviceInternet(m, nm, true) else cutOff = m to nm
+                        })
+                        else TextButton(onClick = { go("routerweb/block:${d.mac}") }) { Text(t("حظر", "Block"), color = Danger) }
                     }
                 }
+            }
+
+            cutOff?.let { (m, nm) ->
+                ConfirmDialog(t("أقفل النت عن $nm؟", "Turn off internet for $nm?"), t("الجهاز ده هيتمنع من الإنترنت لحد ما ترجّع المفتاح يفتح تاني.", "This device loses internet until you switch it back on."),
+                    t("اقفل", "Turn off"), danger = true,
+                    onConfirm = { vm.setDeviceInternet(m, nm, false) },
+                    onDismiss = { cutOff = null })
             }
 
             SectionTitle(t("أدوات", "Tools"))
@@ -811,12 +831,38 @@ private fun tuneReason(i: TuneItem): String = when (i.key) {
     }
 }
 
+/** Values the user can pick for a setting the app read from the router, as (value written, label). Empty = not changeable here. */
+@Composable
+private fun tuneChoices(i: TuneItem): List<Pair<String, String>> {
+    val f = i.field ?: return emptyList()
+    if (i.status == TuneStatus.UNSUPPORTED) return emptyList()
+    val onOff = listOf("1" to t("شغّال", "On"), "0" to t("مقفول", "Off"))
+    return when (i.key) {
+        TuneKey.WPS, TuneKey.UPNP, TuneKey.BAND_STEERING, TuneKey.REMOTE_ACCESS -> if (f.value == "0" || f.value == "1") onOff else emptyList()
+        TuneKey.CHANNEL_24 -> if (f.value.toIntOrNull() == null) emptyList() else listOf("0" to t("تلقائي", "Auto")) + (1..13).map { "$it" to "$it" }
+        TuneKey.CHANNEL_5 -> if (f.value.toIntOrNull() == null) emptyList() else listOf("0" to t("تلقائي", "Auto")) + listOf(36, 40, 44, 48, 149, 153, 157, 161).map { "$it" to "$it" }
+        TuneKey.SECURITY -> if (f.value in setOf("WPA", "11i", "WPAand11i")) listOf("11i" to "WPA2", "WPAand11i" to "WPA/WPA2") else emptyList()
+        TuneKey.DNS -> listOf("1.1.1.1,1.0.0.1" to "Cloudflare (1.1.1.1)", "8.8.8.8,8.8.4.4" to "Google (8.8.8.8)")
+        else -> emptyList()
+    }
+}
+
+/** The router fields to write for a picked value (DNS fills both servers when the router has two boxes). */
+private fun tuneWrites(i: TuneItem, value: String): List<Pair<TuneField, String>> {
+    val f = i.field ?: return emptyList()
+    if (i.key != TuneKey.DNS || !value.contains(",")) return listOf(f to value)
+    val (a, b) = value.split(",", limit = 2)
+    return if (i.alt != null) listOf(f to a, i.alt to b) else listOf(f to value)
+}
+
 @Composable
 private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
     val st by vm.tune.collectAsState()
     var picked by remember(st.items) { mutableStateOf(st.items.filter { it.status == TuneStatus.CHANGE && it.preselect }.map { it.id }.toSet()) }
     var confirmApply by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<TuneItem?>(null) }
+    var setTo by remember { mutableStateOf<Pair<TuneItem, Pair<String, String>>?>(null) } // item, (value, label)
     SectionTitle(t("ظبط أحسن إعدادات", "Best settings"))
     AppCard {
         if (!st.scanned) {
@@ -841,6 +887,7 @@ private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
                 else -> t("كل اللي أقدر أغيّره مظبوط.", "Everything I can change is already fine.")
             },
             fontWeight = FontWeight.Bold)
+        if (st.scanned && st.items.any { tuneChoices(it).isNotEmpty() }) Text(t("وتقدر تغيّر أي إعداد بنفسك من زرار «غيّر» اللي تحته.", "You can also change any setting yourself with its Change button."), style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(4.dp))
         val order = listOf(TuneStatus.CHANGE, TuneStatus.INFO, TuneStatus.OK, TuneStatus.UNSUPPORTED)
         st.items.sortedBy { order.indexOf(it.status) }.forEach { i ->
@@ -856,8 +903,9 @@ private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
                         TuneStatus.UNSUPPORTED -> {}
                         else -> if (i.current != null && i.key != TuneKey.ADMIN_PASSWORD) Text(t("الحالي: ", "Now: ") + tuneValue(i.key, i.current))
                     }
-                    Text(if (i.status == TuneStatus.UNSUPPORTED) t("ما قدرتش أقرا الصفحة دي من الراوتر لسه.", "I couldn't read this page from the router yet.") else tuneReason(i),
+                    Text(if (i.status == TuneStatus.UNSUPPORTED) t("راوترك مش بيوري الإعداد ده للتطبيق، فمقدرش أغيّره من هنا لسه. تقدر تغيّره من صفحة الراوتر.", "Your router doesn't show this setting to the app, so I can't change it from here yet. You can change it on the router page.") else tuneReason(i),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (tuneChoices(i).isNotEmpty() && !st.busy) TextButton(onClick = { editing = i }, contentPadding = PaddingValues(0.dp)) { Text(t("غيّر", "Change")) }
                     st.results[i.id]?.let { ok -> Text(if (ok) t("✓ اتطبّق", "✓ applied") else t("✗ ما اتطبّقش", "✗ not applied"), color = if (ok) Good else Danger, style = MaterialTheme.typography.bodySmall) }
                 }
             }
@@ -899,6 +947,26 @@ private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
             } },
             confirmButton = { Button(onClick = { confirmApply = false; vm.tuneApply(chosen.map { it.id }.toSet()) }) { Text(t("طبّق", "Apply")) } },
             dismissButton = { TextButton(onClick = { confirmApply = false }) { Text(t("إلغاء", "Cancel")) } })
+    }
+    editing?.let { i ->
+        AlertDialog(onDismissRequest = { editing = null },
+            title = { Text(tuneTitle(i)) },
+            text = { Column {
+                Text(t("الحالي: ", "Now: ") + tuneValue(i.key, i.current), style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(6.dp))
+                tuneChoices(i).forEach { (v, label) ->
+                    TextButton(onClick = { editing = null; setTo = i to (v to label) }, enabled = v != i.field?.value) { Text(label) }
+                }
+            } },
+            confirmButton = {}, dismissButton = { TextButton(onClick = { editing = null }) { Text(t("إلغاء", "Cancel")) } })
+    }
+    setTo?.let { (i, choice) ->
+        AlertDialog(onDismissRequest = { setTo = null },
+            title = { Text(t("أغيّر «${tuneTitle(i)}» لـ ${choice.second}؟", "Set \"${tuneTitle(i)}\" to ${choice.second}?")) },
+            text = { Text(t("الواي فاي ممكن يفصل دقيقة عند كل الأجهزة وهو بيطبّق. هحفظ القيمة القديمة الأول عشان ترجّعها بزرار.",
+                "Wi-Fi may drop for a minute on all devices. I save the old value first so one button puts it back.")) },
+            confirmButton = { Button(onClick = { setTo = null; vm.tuneSet(i, tuneWrites(i, choice.first)) }) { Text(t("غيّر", "Change")) } },
+            dismissButton = { TextButton(onClick = { setTo = null }) { Text(t("إلغاء", "Cancel")) } })
     }
     if (confirmRestore) {
         AlertDialog(onDismissRequest = { confirmRestore = false },
