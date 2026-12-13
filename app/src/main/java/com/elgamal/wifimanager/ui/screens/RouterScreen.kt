@@ -101,12 +101,12 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.foundation.clickable
 import kotlinx.coroutines.launch
 
-@Composable
 /** Words routers use when they turn a sign-in away because someone else is already signed in. */
 fun busySession(text: String): Boolean = Regex(
     "(?i)already\\s*(logged|log|signed|login)|another\\s*(user|session|admin)|other\\s*user|been\\s*logged|max(imum)?\\s*(user|session|login)|too\\s*many\\s*user|is\\s*logging|preempt|has\\s*logged\\s*in|logged\\s*in\\s*(elsewhere|from)|session\\s*exist|مستخدم\\s*(آخر|اخر|تاني)|مسجل\\s*الدخول\\s*بالفعل|جلسة\\s*أخرى"
 ).containsMatchIn(text)
 
+@Composable
 fun routerErrorText(e: RouterException): String = when (e.reason) {
     FailReason.WRONG_PASSWORD -> if (e.detail == "no password") t("اكتب كلمة سر صفحة الراوتر الأول.", "Type the router page password first.")
         else t("الراوتر نفسه رد إن اسم المستخدم أو كلمة السر مش مظبوطين", "The router itself said the username or password is wrong") +
