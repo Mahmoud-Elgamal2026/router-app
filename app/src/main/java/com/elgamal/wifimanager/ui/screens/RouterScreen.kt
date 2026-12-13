@@ -387,10 +387,21 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
     var scanError by remember { mutableStateOf(false) }
     var webBusy by remember { mutableStateOf(false) }
     var webError by remember { mutableStateOf<WebLogin.Outcome?>(null) }
+    var autoBusy by remember { mutableStateOf(false) }
     val state by vm.router.collectAsState()
     val link by vm.link.collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    // With a saved password and no «خروج», sign in by itself instead of waiting for a tap.
+    LaunchedEffect(p.id) {
+        if (saved != null && !vm.wa.routers.signedOut && !webBusy) {
+            webBusy = true; autoBusy = true; webError = null
+            vm.quietSignIn { ok ->
+                webBusy = false; autoBusy = false
+                if (!ok) webError = vm.wa.routers.lastQuietOutcome
+            }
+        }
+    }
 
     fun read(uri: Uri, deleteAfter: File?) {
         scanning = true; scanError = false
@@ -488,7 +499,8 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
         }
         if (webBusy) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(t("بسجّل دخول بنفس طريقة صفحة الراوتر في المتصفح... (لحد دقيقة)", "Signing in the same way the router page does in the browser... (up to a minute)"), fontWeight = FontWeight.Medium)
+            Text(if (autoBusy) t("بدخل الراوتر لوحدي بالباسورد المحفوظ... (ممكن ياخد دقيقة)", "Signing in to the router by myself with the saved password... (may take a minute)")
+                else t("بسجّل دخول بنفس طريقة صفحة الراوتر في المتصفح... (ممكن ياخد دقيقة)", "Signing in the same way the router page does in the browser... (may take a minute)"), fontWeight = FontWeight.Medium)
         }
         webError?.let { e ->
             Text(
@@ -497,7 +509,10 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                         (if (e.pageMessage.isNotBlank()) t(" صفحة الراوتر بتقول: ", " The router page says: ") + e.pageMessage else "") +
                         t(" اتأكد إن اسم المستخدم والباسورد هما نفس اللي بتدخل بيهم في كروم.", " Check the username and password are the ones you use in Chrome.")
                     is WebLogin.Outcome.NoForm -> t("صفحة الراوتر فتحت بس ما لقيتش فيها خانة الباسورد. اضغط «انسخ التفاصيل» وابعتهالي.", "The router page opened but no password box was found. Tap \"Copy details\" and send them.")
-                    is WebLogin.Outcome.NoPage -> t("صفحة الراوتر ما فتحتش جوه التطبيق (${e.detail}). اتأكد إنك على واي فاي البيت.", "The router page didn't open inside the app (${e.detail}). Make sure you're on the home Wi-Fi.")
+                    is WebLogin.Outcome.NoPage -> if (e.detail.startsWith("no answer"))
+                        t("الراوتر ما ردّش على التطبيق لمدة دقيقة، وده بيحصل لما يكون مشغول أو صفحته مفتوحة في كروم. اقفل صفحة الراوتر في كروم لو مفتوحة، واضغط «دخول» تاني بعد دقيقة.",
+                            "The router didn't answer the app for a minute. This happens when it's busy or its page is open in Chrome. Close the router page in Chrome if it's open, and tap Sign in again after a minute.")
+                    else t("صفحة الراوتر ما فتحتش جوه التطبيق (${e.detail}). اتأكد إنك على واي فاي البيت.", "The router page didn't open inside the app (${e.detail}). Make sure you're on the home Wi-Fi.")
                     is WebLogin.Outcome.Cert -> t("الراوتر بيفتح بـ https وشهادة عاملها لنفسه، والموبايل مش بيثق فيها لوحده. لو ده راوتر البيت بتاعك (${e.host}) اضغط «أثق في الراوتر ده» وهحاول تاني.",
                         "The router answers on https with its own certificate, which the phone doesn't trust by itself. If this is your home router (${e.host}), tap \"Trust this router\" and I'll try again.")
                     WebLogin.Outcome.Ok -> ""

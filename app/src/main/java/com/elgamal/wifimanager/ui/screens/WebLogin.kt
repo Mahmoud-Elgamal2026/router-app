@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Signs in exactly like the router page does in a browser, without showing that page: a hidden WebView loads the
@@ -38,7 +39,10 @@ object WebLogin {
         runCatching { WebViewCompat.getCurrentWebViewPackage(ctx)?.let { "${it.packageName} ${it.versionName}" } }.getOrNull() ?: "?"
 
     @SuppressLint("SetJavaScriptEnabled")
-    suspend fun signIn(ctx: Context, url: String, user: String, pass: String, signedIn: suspend () -> Boolean): Outcome = withContext(Dispatchers.Main) {
+    suspend fun signIn(ctx: Context, url: String, user: String, pass: String, signedIn: suspend () -> Boolean): Outcome =
+        RUN.withLock { signInLocked(ctx, url, user, pass, signedIn) }
+
+    private suspend fun signInLocked(ctx: Context, url: String, user: String, pass: String, signedIn: suspend () -> Boolean): Outcome = withContext(Dispatchers.Main) {
         val closing = java.util.concurrent.atomic.AtomicBoolean(false)
         val wv = try {
             WebView(android.view.ContextThemeWrapper(ctx, android.R.style.Theme_Material_Light_NoActionBar))
@@ -46,6 +50,7 @@ object WebLogin {
             return@withContext Outcome.NoPage("WebView: ${e.javaClass.simpleName}")
         }
         val loaded = CompletableDeferred<String?>()
+        current = loaded
         try {
             wv.settings.javaScriptEnabled = true
             wv.settings.domStorageEnabled = true
@@ -86,12 +91,12 @@ object WebLogin {
                     ev("done:" + short(u))
                     // A fresh WebView can report its empty starting page as "finished" before the router page arrives:
                     // only the router page itself counts.
-                    if (u != null && !u.startsWith("about:")) loaded.complete(null)
+                    if (u != null && !u.startsWith("about:")) current.complete(null)
                 }
                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                     if (request?.isForMainFrame != false) {
                         ev("err:${error?.errorCode ?: ""}")
-                        loaded.complete("${error?.errorCode ?: ""} ${error?.description ?: ""}".trim())
+                        current.complete("${error?.errorCode ?: ""} ${error?.description ?: ""}".trim())
                     }
                 }
                 override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, resp: android.webkit.WebResourceResponse?) {
@@ -105,7 +110,7 @@ object WebLogin {
                     handler?.cancel()
                     if (h == null || h != routerHost) return
                     if (fp != null && com.elgamal.wifimanager.router.CertPins.isLanHost(h)) cert = Outcome.Cert(h, fp)
-                    loaded.complete("ssl")
+                    current.complete("ssl")
                 }
                 override fun onReceivedHttpAuthRequest(view: WebView?, handler: android.webkit.HttpAuthHandler?, host: String?, realm: String?) {
                     ev("auth")
@@ -113,12 +118,35 @@ object WebLogin {
                     if (authTries++ == 0 && host != null && host == routerHost) handler?.proceed(user, pass) else handler?.cancel()
                 }
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                    loaded.complete("renderer stopped"); return true
+                    current.complete("renderer stopped"); return true
                 }
             }
-            wv.loadUrl(url)
-            val err = withTimeoutOrNull(25_000) { loaded.await() }
-                ?: if (!loaded.isCompleted) return@withContext Outcome.NoPage(t25 + " " + events.joinToString(" ")) else null
+            // The router's page sometimes doesn't answer the first time (busy, or still holding an old session):
+            // ask again, then try the same address over the other of http / https, before giving up.
+            var loadedRef = loaded
+            var lastUrl = url
+            suspend fun waitLoad(u: String, ms: Long): String? {
+                ev("load:" + short(u)); lastUrl = u
+                wv.loadUrl(u)
+                return withTimeoutOrNull(ms) { loadedRef.await() } ?: if (!loadedRef.isCompleted) NO_ANSWER else null
+            }
+            var err = waitLoad(url, 25_000)
+            if (err == NO_ANSWER) {
+                if (alreadyInNow(signedIn)) return@withContext Outcome.Ok
+                val other = otherScheme(url)
+                for ((u, ms) in listOfNotNull(url to 20_000L, other?.let { it to 20_000L })) {
+                    runCatching { wv.stopLoading() }
+                    delay(1500)
+                    val d = CompletableDeferred<String?>()
+                    loadedRef = d; current = d
+                    err = waitLoad(u, ms)
+                    if (err != NO_ANSWER) break
+                }
+                if (err == NO_ANSWER) {
+                    if (alreadyInNow(signedIn)) return@withContext Outcome.Ok
+                    return@withContext Outcome.NoPage(t25 + " " + events.joinToString(" "))
+                }
+            }
             if (err == "ssl") {
                 cert?.let { return@withContext it }
                 return@withContext Outcome.NoPage("https certificate problem " + events.joinToString(" "))
@@ -127,7 +155,7 @@ object WebLogin {
             // Still on the empty starting page: ask for the router page once more.
             if ((wv.url ?: "").let { it.isEmpty() || it.startsWith("about:") }) {
                 ev("reload")
-                wv.loadUrl(url)
+                wv.loadUrl(lastUrl)
                 delay(8000)
             }
 
@@ -171,7 +199,29 @@ object WebLogin {
         }
     }
 
-    private const val t25 = "no answer in 25 s"
+    private const val t25 = "no answer in 65 s"
+    private const val NO_ANSWER = "\u0000noanswer"
+
+    /** The deferred the page callbacks complete; replaced when the page is asked for again. */
+    @Volatile private var current = CompletableDeferred<String?>()
+
+    /** Only one hidden sign-in page at a time: two would fight over the router's single admin session. */
+    private val RUN = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun alreadyInNow(signedIn: suspend () -> Boolean): Boolean {
+        runCatching { CookieManager.getInstance().flush() }
+        return runCatching { signedIn() }.getOrDefault(false)
+    }
+
+    /** http://x/ <-> https://x/ for a router on the home network, null otherwise. */
+    private fun otherScheme(url: String): String? = when {
+        url.startsWith("https://") -> "http://" + url.removePrefix("https://")
+        url.startsWith("http://") -> "https://" + url.removePrefix("http://")
+        else -> null
+    }
+
+    /** True while a sign-in page is working, so background checks leave the router alone meanwhile. */
+    val busy: Boolean get() = RUN.isLocked
 
     /** "yes" while the page still shows a visible password box (the login form), "no" once it has moved on. */
     private const val HAS_PASSWORD_BOX = "(function(){function vis(e){return e.offsetWidth>0||e.offsetHeight>0||e.getClientRects().length>0;}" +

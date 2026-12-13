@@ -79,16 +79,25 @@ class RouterManager(private val context: Context, private val store: Store) {
     /** Recreate the adapter, e.g. after the experimental-writes switch changed. */
     fun reset() { adapter = null; adapterFor = null }
 
-    /** True after the user taps «خروج»; until then the app keeps itself signed in to the router. */
-    @Volatile var signedOut = false
+    private val sessionPrefs = context.getSharedPreferences("router_session", Context.MODE_PRIVATE)
+
+    /** True after the user taps «خروج» (kept after the app closes); until then the app keeps itself signed in. */
+    @Volatile var signedOut = sessionPrefs.getBoolean("signed_out", false)
         private set
-    fun markSignedOut() { signedOut = true }
+    private fun setSignedOut(v: Boolean) {
+        signedOut = v
+        runCatching { sessionPrefs.edit().putBoolean("signed_out", v).apply() }
+    }
+    fun markSignedOut() = setSignedOut(true)
+
+    /** When the last quiet sign-in through the router page failed, so a router that isn't answering isn't asked every minute. */
+    @Volatile private var quietFailedAt = 0L
 
     suspend fun login(p: RouterProfile, password: String?): RouterAdapter = mutex.withLock {
         val a = adapterFor(fixKind(p))
         val pass = password ?: savedPassword(p) ?: throw RouterException(FailReason.WRONG_PASSWORD, "no password")
         a.login(p.username, pass)
-        signedOut = false
+        setSignedOut(false)
         a
     }
 
@@ -100,7 +109,7 @@ class RouterManager(private val context: Context, private val store: Store) {
         val a = adapterFor(fixKind(p))
         if (a is ZteH188aAdapter) a.alternate = true
         try { a.login(username.trim(), password) } finally { if (a is ZteH188aAdapter) a.alternate = false }
-        signedOut = false
+        setSignedOut(false)
         a
     }
 
@@ -141,17 +150,40 @@ class RouterManager(private val context: Context, private val store: Store) {
         val a = adapterFor(p)
         if (a.loggedIn) return a
         if (signedOut) return null
-        // The router closed the session by itself: sign in again quietly, with the saved password,
-        // or with the sign-in the router page inside the app still holds.
+        if (a is ZteH188aAdapter) {
+            // This firmware scrambles the password in its own page script, so the app's own password login can't
+            // match it and each try counts as a wrong password on the router. Sign in again the way the router page
+            // does: first the session the page still holds, then the page itself with the saved password.
+            if (runCatching { useBrowserSession(p) }.getOrDefault(false)) return current()?.takeIf { it.loggedIn }
+            if (com.elgamal.wifimanager.ui.screens.WebLogin.busy) return null
+            val pass = savedPassword(p) ?: return null
+            if (System.currentTimeMillis() - quietFailedAt < 120_000) return null
+            val r = runCatching {
+                com.elgamal.wifimanager.ui.screens.WebLogin.signIn(context, com.elgamal.wifimanager.router.RouterHttp.normalize(p.host), p.username, pass) {
+                    useBrowserSession(active() ?: p)
+                }
+            }.getOrNull()
+            if (r is com.elgamal.wifimanager.ui.screens.WebLogin.Outcome.Ok) { quietFailedAt = 0L; return current()?.takeIf { it.loggedIn } }
+            quietFailedAt = System.currentTimeMillis()
+            lastQuietOutcome = r
+            return null
+        }
+        // Other routers: sign in again quietly with the saved password.
         savedPassword(p)?.let { pass -> runCatching { login(p, pass) }.getOrNull()?.let { return it } }
-        if (a is ZteH188aAdapter && runCatching { a.useBrowserSession() }.getOrDefault(false)) return a
         return null
     }
+
+    /** What the last quiet sign-in through the router page ran into, for the sign-in card to explain. */
+    @Volatile var lastQuietOutcome: com.elgamal.wifimanager.ui.screens.WebLogin.Outcome? = null
+
+    /** The sign-in card's own try when it opens: same as a quiet re-login, but never skipped because of an earlier failure. */
+    suspend fun signInWithSaved(): RouterAdapter? { quietFailedAt = 0L; return ensureLoggedIn() }
 
     /** Called every minute or so while the app is open: keeps the session open, and reopens it if the router closed it. */
     suspend fun keepAlive(): Boolean {
         if (signedOut) return false
         val a = current() ?: return false
+        if (com.elgamal.wifimanager.ui.screens.WebLogin.busy) return true // a sign-in is running: leave the router alone
         if (a.loggedIn && runCatching { a.keepAlive() }.getOrDefault(true)) return true
         return ensureLoggedIn() != null
     }
@@ -159,7 +191,7 @@ class RouterManager(private val context: Context, private val store: Store) {
     suspend fun useBrowserSession(p: RouterProfile): Boolean {
         val a = adapterFor(fixKind(p))
         val ok = a is ZteH188aAdapter && a.useBrowserSession()
-        if (ok) signedOut = false
+        if (ok) setSignedOut(false)
         return ok
     }
 

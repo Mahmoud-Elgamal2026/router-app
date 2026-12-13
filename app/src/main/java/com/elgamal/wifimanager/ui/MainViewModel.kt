@@ -356,6 +356,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (a != null) viewModelScope.launch { runCatching { kotlinx.coroutines.withTimeoutOrNull(8000) { a.logout() } } }
     }
 
+    /**
+     * Sign in again by itself with the saved password (the way the router page does it), e.g. when the app opens
+     * after the router closed the session. Runs in the view model so leaving the screen doesn't cut it off.
+     */
+    fun quietSignIn(onDone: (Boolean) -> Unit) = viewModelScope.launch {
+        val ok = runCatching { wa.routers.signInWithSaved() != null }.getOrDefault(false)
+        if (ok) refreshRouter()
+        runCatching { onDone(ok) }
+    }
+
     private var keepAliveJob: kotlinx.coroutines.Job? = null
 
     /** While the router screen is open and signed in, keep the router from closing the session; reopen it quietly if it did. */
