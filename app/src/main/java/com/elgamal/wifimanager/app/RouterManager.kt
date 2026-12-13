@@ -144,6 +144,39 @@ class RouterManager(private val context: Context, private val store: Store) {
         } catch (e: RouterException) { null } finally { runCatching { a.logout() } }
     }
 
+    /** What the last address check found, for the error details (addresses on the home network only). */
+    @Volatile var lastReach: String = ""
+
+    /**
+     * Before signing in: checks that the saved router address answers over Wi-Fi. If it doesn't, but the Wi-Fi's own
+     * gateway or 192.168.1.1 does, the saved address was old or wrong, so the router is switched to the one that answers.
+     */
+    suspend fun fixHost(): RouterProfile? {
+        val p = active() ?: return null
+        val uri = runCatching { android.net.Uri.parse(com.elgamal.wifimanager.router.RouterHttp.normalize(p.host)) }.getOrNull()
+        val host = uri?.host.orEmpty()
+        val https = uri?.scheme == "https"
+        val port = uri?.port?.takeIf { it > 0 } ?: if (https) 443 else 80
+        if (host.isNotEmpty() && com.elgamal.wifimanager.net.LanNet.reaches(host, port)) { lastReach = "addr:$host:$port=ok"; return p }
+        val gw = com.elgamal.wifimanager.net.LanNet.gateway(context)
+        for (c in listOfNotNull(gw, "192.168.1.1").distinct().filter { it != host }) {
+            val newHost = when {
+                com.elgamal.wifimanager.net.LanNet.reaches(c, 80) -> c
+                com.elgamal.wifimanager.net.LanNet.reaches(c, 443) -> "https://$c"
+                else -> null
+            }
+            if (newHost != null) {
+                val fixed = p.copy(host = newHost)
+                store.updateRouters { list -> list.map { if (it.id == p.id) fixed else it } }
+                reset()
+                lastReach = "addr:$host=no gw:${gw ?: "-"} now:$c=ok"
+                return fixed
+            }
+        }
+        lastReach = "addr:${host.ifEmpty { "empty" }}:$port=no gw:${gw ?: "-"}=no"
+        return p
+    }
+
     /** Make sure we are logged in (using the saved password). Used when the user asks for a change from the app. */
     suspend fun ensureLoggedIn(): RouterAdapter? {
         val p = active() ?: return null
@@ -158,9 +191,10 @@ class RouterManager(private val context: Context, private val store: Store) {
             if (com.elgamal.wifimanager.ui.screens.WebLogin.busy) return null
             val pass = savedPassword(p) ?: return null
             if (System.currentTimeMillis() - quietFailedAt < 120_000) return null
+            val fp = runCatching { fixHost() }.getOrNull() ?: p
             val r = runCatching {
-                com.elgamal.wifimanager.ui.screens.WebLogin.signIn(context, com.elgamal.wifimanager.router.RouterHttp.normalize(p.host), p.username, pass) {
-                    useBrowserSession(active() ?: p)
+                com.elgamal.wifimanager.ui.screens.WebLogin.signIn(context, com.elgamal.wifimanager.router.RouterHttp.normalize(fp.host), fp.username, pass) {
+                    useBrowserSession(active() ?: fp)
                 }
             }.getOrNull()
             if (r is com.elgamal.wifimanager.ui.screens.WebLogin.Outcome.Ok) { quietFailedAt = 0L; return current()?.takeIf { it.loggedIn } }

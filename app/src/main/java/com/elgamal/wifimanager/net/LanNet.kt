@@ -68,6 +68,21 @@ object LanNet {
         return { if (bound) runCatching { cm.bindProcessToNetwork(before) } }
     }
 
+    /** The router address the home Wi-Fi itself gives (its gateway), or null. */
+    fun gateway(ctx: Context = WifiApp.instance): String? = runCatching {
+        val w = wifi(ctx) ?: return@runCatching null
+        cm(ctx).getLinkProperties(w)?.routes
+            ?.firstOrNull { it.isDefaultRoute && it.gateway is java.net.Inet4Address }?.gateway?.hostAddress
+    }.getOrNull()
+
+    /** True when [host] accepts a connection on [port] over Wi-Fi within [ms]: the quickest way to see if a router is there. */
+    suspend fun reaches(host: String, port: Int, ms: Int = 3000): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            socketFactory.createSocket().use { it.connect(java.net.InetSocketAddress(host, port), ms) }
+            true
+        }.getOrDefault(false)
+    }
+
     /** For OkHttp: every socket to the router goes over Wi-Fi when the phone has Wi-Fi. */
     val socketFactory: SocketFactory = object : SocketFactory() {
         private fun f(): SocketFactory = wifi()?.socketFactory ?: SocketFactory.getDefault()

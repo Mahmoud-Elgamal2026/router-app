@@ -153,7 +153,7 @@ object WebLogin {
                 }
                 if (err == NO_ANSWER) {
                     if (alreadyInNow(signedIn)) return@withContext Outcome.Ok
-                    return@withContext Outcome.NoPage(t25 + " " + com.elgamal.wifimanager.net.LanNet.describe(ctx) + " " + events.joinToString(" "))
+                    return@withContext Outcome.NoPage(t25 + " " + com.elgamal.wifimanager.net.LanNet.describe(ctx) + " " + reachNote(url) + " " + events.joinToString(" "))
                 }
             }
             if (err == "ssl") {
@@ -209,6 +209,16 @@ object WebLogin {
     }
 
     private const val t25 = "no answer in 65 s"
+
+    /** Whether the address answers a plain connection over Wi-Fi: tells a dead address apart from a page that won't load. */
+    private suspend fun reachNote(url: String): String {
+        val u = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return "tcp:?"
+        val h = u.host ?: return "tcp:nohost"
+        val port = u.port.takeIf { it > 0 } ?: if (u.scheme == "https") 443 else 80
+        val ok = com.elgamal.wifimanager.net.LanNet.reaches(h, port)
+        val gw = com.elgamal.wifimanager.net.LanNet.gateway()
+        return "tcp:$port=" + (if (ok) "ok" else "no") + " gw:" + (gw ?: "-")
+    }
     private const val NO_ANSWER = "\u0000noanswer"
 
     /** The deferred the page callbacks complete; replaced when the page is asked for again. */
@@ -245,5 +255,11 @@ w.fetch=function(){return new Promise(function(){});};if(w.navigator)w.navigator
 for(var i=0;i<w.frames.length;i++)n(w.frames[i]);}catch(e){}}n(window);})();"""
 
     /** Scheme and path only (no query), for the error details. */
-    private fun short(u: String?): String = runCatching { android.net.Uri.parse(u).let { (it.scheme ?: "") + ":" + (it.path ?: "") } }.getOrDefault("?").take(30)
+    private fun short(u: String?): String = runCatching {
+        android.net.Uri.parse(u).let {
+            // A home-network address (192.168.x.x) says nothing private and shows which address was tried.
+            val h = it.host?.takeIf { x -> com.elgamal.wifimanager.router.CertPins.isLanHost(x) }?.let { x -> "//$x" } ?: ""
+            (it.scheme ?: "") + ":" + h + (it.path ?: "")
+        }
+    }.getOrDefault("?").take(40)
 }

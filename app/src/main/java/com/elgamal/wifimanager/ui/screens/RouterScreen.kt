@@ -464,7 +464,7 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                 val u = user.trim(); val pw = pass; val rem = rememberMe
                 webBusy = true; webError = null
                 scope.launch {
-                    val prof = vm.wa.routers.active() ?: p
+                    val prof = runCatching { vm.wa.routers.fixHost() }.getOrNull() ?: vm.wa.routers.active() ?: p
                     val r = WebLogin.signIn(ctx, com.elgamal.wifimanager.router.RouterHttp.normalize(prof.host), u, pw) {
                         vm.wa.routers.useBrowserSession(vm.wa.routers.active() ?: prof)
                     }
