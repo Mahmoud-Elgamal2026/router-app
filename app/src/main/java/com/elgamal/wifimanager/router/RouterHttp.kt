@@ -43,6 +43,8 @@ class RouterHttp(baseUrl: String, private val log: AttemptLog) {
             // A router that only answers on https with its own certificate: accept that one certificate, and only once
             // the user chose to trust it (CertPins). Every other certificate and address gets the normal checks.
             val h = runCatching { base.toHttpUrl().host }.getOrNull()
+            // The router is on the home Wi-Fi: send its requests over Wi-Fi even when Android prefers mobile data.
+            if (h != null && CertPins.isLanHost(h)) socketFactory(com.elgamal.wifimanager.net.LanNet.socketFactory)
             if (h != null && CertPins.isLanHost(h)) runCatching {
                 val tm = CertPins.trustManagerFor(h)
                 sslSocketFactory(CertPins.sslContextFor(tm).socketFactory, tm)

@@ -509,7 +509,10 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                         (if (e.pageMessage.isNotBlank()) t(" صفحة الراوتر بتقول: ", " The router page says: ") + e.pageMessage else "") +
                         t(" اتأكد إن اسم المستخدم والباسورد هما نفس اللي بتدخل بيهم في كروم.", " Check the username and password are the ones you use in Chrome.")
                     is WebLogin.Outcome.NoForm -> t("صفحة الراوتر فتحت بس ما لقيتش فيها خانة الباسورد. اضغط «انسخ التفاصيل» وابعتهالي.", "The router page opened but no password box was found. Tap \"Copy details\" and send them.")
-                    is WebLogin.Outcome.NoPage -> if (e.detail.startsWith("no answer"))
+                    is WebLogin.Outcome.NoPage -> if (e.detail.contains("no-wifi"))
+                        t("الموبايل مش متوصّل بواي فاي دلوقتي، فمش هيقدر يوصل للراوتر. وصّل الموبايل بواي فاي البيت واضغط «دخول».",
+                            "The phone isn't on Wi-Fi right now, so it can't reach the router. Connect to the home Wi-Fi and tap Sign in.")
+                    else if (e.detail.startsWith("no answer"))
                         t("الراوتر ما ردّش على التطبيق لمدة دقيقة، وده بيحصل لما يكون مشغول أو صفحته مفتوحة في كروم. اقفل صفحة الراوتر في كروم لو مفتوحة، واضغط «دخول» تاني بعد دقيقة.",
                             "The router didn't answer the app for a minute. This happens when it's busy or its page is open in Chrome. Close the router page in Chrome if it's open, and tap Sign in again after a minute.")
                     else t("صفحة الراوتر ما فتحتش جوه التطبيق (${e.detail}). اتأكد إنك على واي فاي البيت.", "The router page didn't open inside the app (${e.detail}). Make sure you're on the home Wi-Fi.")

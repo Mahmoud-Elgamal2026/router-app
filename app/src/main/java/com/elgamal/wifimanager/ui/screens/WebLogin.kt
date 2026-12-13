@@ -40,7 +40,12 @@ object WebLogin {
 
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun signIn(ctx: Context, url: String, user: String, pass: String, signedIn: suspend () -> Boolean): Outcome =
-        RUN.withLock { signInLocked(ctx, url, user, pass, signedIn) }
+        RUN.withLock {
+            // The router is on the home Wi-Fi: tie the hidden page to Wi-Fi, or Android may send it over mobile data.
+            val lan = com.elgamal.wifimanager.router.CertPins.isLanHost(runCatching { android.net.Uri.parse(url).host }.getOrNull())
+            if (lan) com.elgamal.wifimanager.net.LanNet.onWifi(ctx) { signInLocked(ctx, url, user, pass, signedIn) }
+            else signInLocked(ctx, url, user, pass, signedIn)
+        }
 
     private suspend fun signInLocked(ctx: Context, url: String, user: String, pass: String, signedIn: suspend () -> Boolean): Outcome = withContext(Dispatchers.Main) {
         val closing = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -131,6 +136,9 @@ object WebLogin {
                 return withTimeoutOrNull(ms) { loadedRef.await() } ?: if (!loadedRef.isCompleted) NO_ANSWER else null
             }
             var err = waitLoad(url, 25_000)
+            // -8 timed out, -6 couldn't connect, -2 host not found, -7 connection lost: worth one more try each way.
+            fun noConnect(e: String?) = e != null && (e.startsWith("-8") || e.startsWith("-6") || e.startsWith("-2") || e.startsWith("-7"))
+            if (noConnect(err)) err = NO_ANSWER
             if (err == NO_ANSWER) {
                 if (alreadyInNow(signedIn)) return@withContext Outcome.Ok
                 val other = otherScheme(url)
@@ -140,18 +148,19 @@ object WebLogin {
                     val d = CompletableDeferred<String?>()
                     loadedRef = d; current = d
                     err = waitLoad(u, ms)
+                    if (noConnect(err)) err = NO_ANSWER
                     if (err != NO_ANSWER) break
                 }
                 if (err == NO_ANSWER) {
                     if (alreadyInNow(signedIn)) return@withContext Outcome.Ok
-                    return@withContext Outcome.NoPage(t25 + " " + events.joinToString(" "))
+                    return@withContext Outcome.NoPage(t25 + " " + com.elgamal.wifimanager.net.LanNet.describe(ctx) + " " + events.joinToString(" "))
                 }
             }
             if (err == "ssl") {
                 cert?.let { return@withContext it }
                 return@withContext Outcome.NoPage("https certificate problem " + events.joinToString(" "))
             }
-            if (err != null) return@withContext Outcome.NoPage(err + " " + events.joinToString(" "))
+            if (err != null) return@withContext Outcome.NoPage(err + " " + com.elgamal.wifimanager.net.LanNet.describe(ctx) + " " + events.joinToString(" "))
             // Still on the empty starting page: ask for the router page once more.
             if ((wv.url ?: "").let { it.isEmpty() || it.startsWith("about:") }) {
                 ev("reload")
