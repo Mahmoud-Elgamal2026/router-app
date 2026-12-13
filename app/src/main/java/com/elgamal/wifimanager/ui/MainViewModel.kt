@@ -45,7 +45,9 @@ data class TuneState(
     val error: RouterException? = null,
     val restored: Boolean? = null,
     val backupTime: Long? = null,
-    val scanned: Boolean = false
+    val scanned: Boolean = false,
+    /** item id -> which router page and value name refused the change, for the details under "not applied" */
+    val failInfo: Map<String, String> = emptyMap()
 )
 
 data class RouterState(
@@ -472,7 +474,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             delay(1500)
             val after = a.tunePages()
             chosen.forEach { c -> if (results[c.id] != false) results[c.id] = com.elgamal.wifimanager.router.RouterTuner.confirmed(after, c.field!!, c.suggested!!) }
-            TuneState(items = tuneItems(a), results = results, scanned = true)
+            val info = chosen.filter { results[it.id] == false }.associate { it.id to "${it.field!!.tag} ${it.field.name}" }
+            TuneState(items = tuneItems(a), results = results, scanned = true, failInfo = info)
         }
     }
 
@@ -490,7 +493,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             delay(1500)
             val after = a.tunePages()
             if (ok) ok = changes.all { (f, v) -> com.elgamal.wifimanager.router.RouterTuner.confirmed(after, f, v) }
-            TuneState(items = tuneItems(a), results = mapOf(item.id to ok), scanned = true)
+            TuneState(items = tuneItems(a), results = mapOf(item.id to ok), scanned = true,
+                failInfo = if (ok) emptyMap() else mapOf(item.id to changes.joinToString(", ") { "${it.first.tag} ${it.first.name}" }))
         }
     }
 

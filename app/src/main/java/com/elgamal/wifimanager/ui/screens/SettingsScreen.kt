@@ -310,8 +310,7 @@ private fun UpdateCard(vm: MainViewModel) {
     val tLatest = t("عندك آخر نسخة.", "You have the latest version.")
     val tPerm = t("اسمح لراوتري إنه يسطّب تطبيقات من الشاشة اللي فتحت، وبعدين ارجع واضغط «سطّب» تاني.", "Allow My Router to install apps on the screen that opened, then come back and press Install again.")
 
-    val tClosed = t("مكان التحديث لسه خاص على جيت هاب. أول ما يبقى عام، التطبيق هيجيب التحديث من غير أي مفتاح.",
-        "The update place on GitHub is still private. Once it's public, the app gets updates with no token.")
+    val tClosed = t("مقدرتش أوصل لمكان التحديث على جيت هاب.", "Couldn't reach the update place on GitHub.")
 
     fun show(c: Updater.Check) {
         when (c) {
@@ -340,46 +339,12 @@ private fun UpdateCard(vm: MainViewModel) {
 
     AppCard {
         Text(t("نسختك دلوقتي: ", "Your version: ") + Updater.currentVersion(ctx), fontWeight = FontWeight.Medium)
-        Text(t("التحديث من هنا بيتسطب فوق النسخة اللي عندك ومش بيمسح حاجة. ما تمسحش التطبيق قبل التحديث. لو لازم تمسحه، اعمل «نسخة احتياطية» من الإعدادات الأول.",
-            "Updating from here installs over your version and keeps everything. Don't remove the app before updating; if you must, make a Backup in Settings first."),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryButton(if (busy && progress == null) "..." else t("دوّر على تحديث", "Check for update"), enabled = !busy) {
-                busy = true; msg = null; file = null
-                scope.launch {
-                    val c = Updater.check(ctx); check = c; busy = false
-                    show(c)
-                }
-            }
-            if (hasToken) SecondaryButton(t("امسح المفتاح", "Remove token"), enabled = !busy) {
-                Updater.clearToken(ctx); hasToken = false; check = null; msg = null; file = null
-            }
-        }
-        // Old way, only while the releases repo is still private and no token is saved.
-        if (!hasToken && check is Updater.Check.NoToken) {
-            Text(t("عشان التحديث يشتغل من هنا، اعمل الخطوات دي مرة واحدة من حساب جيت هاب بتاعك:", "To make updates work from here, do this once on your GitHub account:"),
-                fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
-            listOf(
-                t("افتح github.com/Mahmoud-Elgamal2026/router-app-releases", "Open github.com/Mahmoud-Elgamal2026/router-app-releases"),
-                t("اضغط Settings فوق", "Tap Settings at the top"),
-                t("انزل لآخر الصفحة عند Danger Zone واضغط Change visibility", "Scroll to Danger Zone at the bottom and tap Change visibility"),
-                t("اختار Make public وأكّد", "Choose Make public and confirm"),
-                t("ارجع هنا واضغط «دوّر على تحديث»", "Come back here and tap \"Check for update\"")
-            ).forEachIndexed { i, step -> Text("${i + 1}. $step", style = MaterialTheme.typography.bodySmall) }
-            Text(t("المشروع ده فيه ملفات التطبيق بس، مفيهوش الكود ولا أي كلمة سر.", "That repo holds only the app files, not the code or any password."),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            var showTokenForm by remember { mutableStateOf(false) }
-            if (!showTokenForm) {
-                SecondaryButton(t("عندي مفتاح جيت هاب", "I have a GitHub token")) { showTokenForm = true }
-            } else {
-                Text(t("المفتاح ده قراءة بس لمشروع router-app. بيتحفظ مشفّر على الموبايل ده بس.",
-                    "A read-only token for the router-app repo. It's stored encrypted on this phone only."),
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-                OutlinedTextField(token, { token = it.trim() }, label = { Text("GitHub token") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                SecondaryButton(t("حفظ المفتاح", "Save token"), enabled = token.length >= 20) {
-                    Updater.saveToken(ctx, token); token = ""; hasToken = true; check = null; msg = null
-                }
+        // Just the update button: he asked for nothing else on this screen.
+        PrimaryButton(if (busy && progress == null) "..." else t("دوّر على تحديث", "Check for update"), Modifier.fillMaxWidth().padding(top = 6.dp), enabled = !busy) {
+            busy = true; msg = null; file = null
+            scope.launch {
+                val c = Updater.check(ctx); check = c; busy = false
+                show(c)
             }
         }
         run {

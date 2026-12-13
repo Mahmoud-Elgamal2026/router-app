@@ -133,11 +133,20 @@ object RouterTuner {
         // --- security of each network that is switched on ---
         var sawSsid = false
         val ssidNames = ArrayList<String>()
-        pages.forEach { p -> p.objects.forEach { (obj, list) -> list.forEach { inst ->
-            val ssid = inst["ESSID"] ?: inst["SSID"] ?: return@forEach
+        // The same network can show on several router pages (a settings page and a status page): list it once, from
+        // the settings page, because a status page only shows the value and ignores a change sent to it.
+        val seenNet = HashSet<String>()
+        val nameCount = HashMap<String, Int>()
+        val statusPage = Regex("(?i)status|info|overview|summary")
+        pages.sortedBy { if (statusPage.containsMatchIn(it.tag)) 1 else 0 }.forEach { p -> p.objects.forEach { (obj, list) -> list.forEach { inst ->
+            val name = inst["ESSID"] ?: inst["SSID"] ?: return@forEach
             if (inst["Enable"] == "0") return@forEach
+            if (!seenNet.add(name + "@" + (inst["_InstID"] ?: obj))) return@forEach
             sawSsid = true
-            ssidNames.add(ssid)
+            // Two networks with the same name (usually 2.4 and 5 GHz): number the second so they don't look repeated.
+            val n = (nameCount[name] ?: 0) + 1; nameCount[name] = n
+            val ssid = if (n == 1) name else "$name · $n"
+            ssidNames.add(name)
             inst["BeaconType"]?.let { b -> out.add(securityItem(field(p, obj, inst, "BeaconType"), ssid)) }
             findKey(inst, Regex("(?i)(wpa|ieee11i|wpa2)?encryptionmodes?|encrypt(ion)?(type|mode)"))?.let { k ->
                 out.add(encryptionItem(field(p, obj, inst, k), ssid))

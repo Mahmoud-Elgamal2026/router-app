@@ -953,6 +953,7 @@ private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (tuneChoices(i).isNotEmpty() && !st.busy) TextButton(onClick = { editing = i }, contentPadding = PaddingValues(0.dp)) { Text(t("غيّر", "Change")) }
                     st.results[i.id]?.let { ok -> Text(if (ok) t("✓ اتطبّق", "✓ applied") else t("✗ ما اتطبّقش", "✗ not applied"), color = if (ok) Good else Danger, style = MaterialTheme.typography.bodySmall) }
+                    if (st.results[i.id] == false) st.failInfo[i.id]?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
         }
