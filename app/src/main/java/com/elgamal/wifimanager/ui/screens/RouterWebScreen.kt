@@ -68,6 +68,12 @@ private const val BLANK_CHECK =
     "(function(){var b=document.body;if(!b)return 'blank';var f=document.getElementsByTagName('frame').length+document.getElementsByTagName('iframe').length;" +
     "return (b.innerText.trim().length==0&&b.children.length==0&&f==0)?'blank':'ok';})()"
 
+/** "blank" when nothing on the page can be seen (no text, no boxes, no pictures, no frames), even if it has hidden parts. */
+private const val VISIBLE_CHECK =
+    "(function(){function vis(e){return e.offsetWidth>0||e.offsetHeight>0;}var b=document.body;if(!b)return 'blank:nobody';" +
+    "var t=(b.innerText||'').trim().length;var n=0;var a=document.querySelectorAll('input,button,a,img,frame,iframe,canvas,svg');" +
+    "for(var i=0;i<a.length;i++)if(vis(a[i]))n++;return (t==0&&n==0)?('blank:'+b.children.length+':'+document.readyState):'ok';})()"
+
 /** Details typed on the Router screen for the one automatic sign-in on the router's own page. Kept in memory only. */
 object PendingLogin {
     var user: String = ""
@@ -166,6 +172,14 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
     var autoState by remember { mutableStateOf(if (auto) "working" else "") }
     var pageMsg by remember { mutableStateOf("") }
     var showPage by remember { mutableStateOf(!auto) }
+    var lastUrl by remember { mutableStateOf("") }
+    var progress by remember { mutableIntStateOf(0) }
+    var blankInfo by remember { mutableStateOf("") }
+    // Keep the router page on Wi-Fi while this screen is open, even when Android prefers mobile data.
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val undo = if (com.elgamal.wifimanager.router.CertPins.isLanHost(runCatching { android.net.Uri.parse(base).host }.getOrNull())) com.elgamal.wifimanager.net.LanNet.bindWhileOpen(ctx) else ({})
+        onDispose { undo() }
+    }
     fun startAutoLogin(view: WebView) {
         if (!auto || autoTried || PendingLogin.pass.isEmpty()) return
         autoTried = true
@@ -205,6 +219,11 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
         slow = false
         delay(15_000)
         if (loading && problem == null) slow = true
+        // Finished but nothing to see after 15 s: say so instead of leaving a white page.
+        if (!loading && problem == null && !auto) {
+            val r = web?.js(VISIBLE_CHECK)?.trim('"')
+            if (r != null && r.startsWith("blank")) { blankInfo = r; problem = Problem.BLANK }
+        }
     }
 
     val values: Map<PageAssistant.Field, String> = remember(task) {
@@ -312,7 +331,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                     if (m?.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) consoleErr = (m.message() ?: "").take(160)
                                     return true
                                 }
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) { if (newProgress >= 100) loading = false }
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) { progress = newProgress; if (newProgress >= 100) loading = false }
                             }
                             webViewClient = object : WebViewClient() {
                                 // Learn this router's page names (names only) so the app can read the same pages itself.
@@ -321,7 +340,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                     return null
                                 }
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                    loading = true; problem = null
+                                    loading = true; problem = null; lastUrl = url ?: ""
                                 }
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     loading = false; slow = false
@@ -340,7 +359,13 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                     }
                                     // A page that "finished" but has nothing in it is the black/blank case: say so.
                                     if (!auto) view?.evaluateJavascript(BLANK_CHECK) { r ->
-                                        if (r?.trim('"') == "blank" && problem == null) problem = Problem.BLANK
+                                        if (r?.trim('"') == "blank" && problem == null) { blankInfo = "blank:empty"; problem = Problem.BLANK }
+                                    }
+                                    // The router's page fills itself with script; if nothing shows a few seconds later, it's the white-page case.
+                                    if (!auto && view != null) scope.launch {
+                                        delay(5000)
+                                        val r = view.js(VISIBLE_CHECK)?.trim('"')
+                                        if (r != null && r.startsWith("blank") && problem == null && web === view) { blankInfo = r; problem = Problem.BLANK }
                                     }
                                 }
                                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
@@ -426,9 +451,18 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                             },
                             fontWeight = FontWeight.Medium
                         )
+                        val net = com.elgamal.wifimanager.net.LanNet.describe(ctx)
                         Text(
-                            t("اتأكد إنك على واي فاي البيت (مش داتا الموبايل)، وجرّب «شكل عرض تاني». لو لسه، افتحها في المتصفح وسجل دخول هناك.",
-                              "Make sure you're on the home Wi-Fi (not mobile data) and try \"Other display mode\". If it still fails, open it in the browser and sign in there."),
+                            when {
+                                net.contains("no-wifi") -> t("الموبايل مش متوصّل بواي فاي دلوقتي. وصّله بواي فاي البيت واضغط «جرّب تاني».",
+                                    "The phone isn't on Wi-Fi right now. Connect to the home Wi-Fi and tap \"Try again\".")
+                                shown == Problem.BLANK -> t("الراوتر بعت الصفحة بس ما ظهرش فيها حاجة. ده بيحصل لما تكون صفحة الراوتر مفتوحة في كروم أو على جهاز تاني (الراوتر بيسمح بدخول واحد بس)، أو لما التطبيق لسه داخل الراوتر من ورا. اقفل صفحة الراوتر في أي مكان تاني، استنى دقيقة، واضغط «جرّب تاني». لو لسه بيضا، جرّب «شكل عرض تاني».",
+                                    "The router sent the page but nothing appeared. This happens when the router page is open in Chrome or on another device (it allows one sign-in), or the app is signed in in the background. Close the router page everywhere else, wait a minute and tap \"Try again\". If it stays white, try \"Other display mode\".")
+                                net.contains("wifi-no-internet") -> t("الواي فاي ده أندرويد شايفه من غير نت، فممكن يبعت على الموبايل داتا. اقفل الموبايل داتا دقيقة واضغط «جرّب تاني».",
+                                    "Android thinks this Wi-Fi has no internet, so it may use mobile data. Turn mobile data off for a minute and tap \"Try again\".")
+                                else -> t("اتأكد إنك على واي فاي البيت (مش داتا الموبايل)، وجرّب «شكل عرض تاني». لو لسه، افتحها في المتصفح وسجل دخول هناك.",
+                                    "Make sure you're on the home Wi-Fi (not mobile data) and try \"Other display mode\". If it still fails, open it in the browser and sign in there.")
+                            },
                             style = MaterialTheme.typography.bodySmall
                         )
                         if (consoleErr.isNotBlank()) Text("JS: $consoleErr", style = MaterialTheme.typography.labelSmall, color = Warn)
@@ -440,7 +474,17 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
                                 softwareDraw = !softwareDraw; problem = null; detail = ""; slow = false; loading = true; viewKey++
                             }
                         }
-                        SecondaryButton(t("افتح في المتصفح", "Open in browser")) { openInBrowser() }
+                        val report = "WebView: " + WebLogin.webViewVersion(ctx) + "\n" + com.elgamal.wifimanager.net.LanNet.describe(ctx) +
+                            "\npage: $shown ${detail.ifBlank { blankInfo }} progress:$progress soft:$softwareDraw\nurl: " +
+                            (runCatching { android.net.Uri.parse(lastUrl).let { it.scheme + ":" + it.path } }.getOrNull() ?: "") +
+                            (if (consoleErr.isNotBlank()) "\nJS: $consoleErr" else "")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryButton(t("افتح في المتصفح", "Open in browser")) { openInBrowser() }
+                            SecondaryButton(t("انسخ التفاصيل", "Copy details")) {
+                                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("router page", report))
+                            }
+                        }
                     }
                 }
             }

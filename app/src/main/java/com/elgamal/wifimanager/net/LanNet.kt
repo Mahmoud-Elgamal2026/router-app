@@ -56,6 +56,18 @@ object LanNet {
         }
     }
 
+    /**
+     * Ties the whole app to Wi-Fi until the returned function is called (for the visible router page),
+     * so the page doesn't go out over mobile data when Android thinks the Wi-Fi has no internet.
+     */
+    fun bindWhileOpen(ctx: Context): () -> Unit {
+        val cm = cm(ctx)
+        val w = wifi(ctx) ?: return {}
+        val before = runCatching { cm.boundNetworkForProcess }.getOrNull()
+        val bound = runCatching { cm.bindProcessToNetwork(w) }.getOrDefault(false)
+        return { if (bound) runCatching { cm.bindProcessToNetwork(before) } }
+    }
+
     /** For OkHttp: every socket to the router goes over Wi-Fi when the phone has Wi-Fi. */
     val socketFactory: SocketFactory = object : SocketFactory() {
         private fun f(): SocketFactory = wifi()?.socketFactory ?: SocketFactory.getDefault()
