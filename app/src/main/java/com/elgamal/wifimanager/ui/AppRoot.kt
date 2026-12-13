@@ -120,6 +120,7 @@ fun AppRoot(vm: MainViewModel, startRoute: String?) {
             composable("data") { DataUsageScreen(vm, back) }
             composable("routerweb") { RouterWebScreen(vm, back, null) }
             composable("routerweb/{task}") { e -> RouterWebScreen(vm, back, e.arguments?.getString("task")) }
+            composable("block/{mac}") { e -> com.elgamal.wifimanager.ui.screens.BlockDeviceScreen(vm, e.arguments?.getString("mac") ?: "", back, go) }
             composable("device/{key}") { e -> DeviceDetailScreen(vm, e.arguments?.getString("key") ?: "", back, go) }
         }
     }

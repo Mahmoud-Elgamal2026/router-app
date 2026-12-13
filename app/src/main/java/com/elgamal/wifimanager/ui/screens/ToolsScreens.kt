@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -193,6 +194,19 @@ fun GuestQrScreen(vm: MainViewModel, back: () -> Unit) {
         AppCard {
             Text(t("الضيف يفتح الكاميرا ويوجهها على الكود ويدخل على طول من غير ما تقوله كلمة السر.", "Your guest points the camera at the code and joins without you telling the password."))
             Spacer(Modifier.height(8.dp))
+            // Pick one of the router's own networks (home, 5 GHz, guest): name and password fill in by themselves.
+            val nets = router.wifi.filter { it.ssid.isNotBlank() && it.enabled != false }.distinctBy { it.ssid + it.band }
+            if (nets.isNotEmpty()) {
+                Text(t("اختار الشبكة:", "Pick the network:"), style = MaterialTheme.typography.bodySmall)
+                androidx.compose.foundation.layout.Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    nets.forEach { n ->
+                        androidx.compose.material3.FilterChip(ssid == n.ssid && pass == (n.password ?: ""), {
+                            ssid = n.ssid; pass = n.password ?: ""; hidden = n.hidden ?: false
+                        }, { Text(n.ssid + " · " + n.band + if (n.isGuest) t(" · ضيوف", " · guest") else "") })
+                    }
+                }
+            } else if (!router.loggedIn) Text(t("لو سجلت دخول للراوتر، هتلاقي هنا كل شبكاتك (البيت والضيوف) تختار منها.", "Sign in to the router to pick from all your networks (home and guest) here."),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(ssid, { ssid = it }, label = { Text(t("اسم الشبكة", "Network name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(pass, { pass = it }, label = { Text(t("كلمة السر", "Password")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Row(verticalAlignment = Alignment.CenterVertically) { Switch(hidden, { hidden = it }); Spacer(Modifier.width(8.dp)); Text(t("الشبكة مخفية", "Hidden network")) }

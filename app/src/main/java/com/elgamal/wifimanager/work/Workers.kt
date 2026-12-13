@@ -124,9 +124,12 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             val label = d.name ?: d.vendor ?: d.ip ?: d.key
             Notifier.alert(app, s, Notifier.CH_DEVICES, 3000 + (d.key.hashCode() and 0xfff),
                 t(s, "جهاز جديد دخل على الواي فاي", "New device joined your Wi-Fi"),
-                t(s, "$label (${d.ip ?: "-"}) على ${link.ssid ?: "شبكتك"}. لو مش تبعك، تقدر تحظره من التطبيق.",
-                    "$label (${d.ip ?: "-"}) on ${link.ssid ?: "your network"}. If it isn't yours, you can block it in the app."),
-                "devices")
+                t(s, "$label (${d.ip ?: "-"}) على ${link.ssid ?: "شبكتك"}. لو مش تبعك، اضغط «اقفل النت عنه».",
+                    "$label (${d.ip ?: "-"}) on ${link.ssid ?: "your network"}. If it isn't yours, tap \"Block it\"."),
+                "devices",
+                com.elgamal.wifimanager.core.Mac.normalize(d.mac)?.let { m ->
+                    listOf(t(s, "اقفل النت عنه", "Block it") to "block/" + m.replace(":", "-"))
+                } ?: emptyList())
         }
     }
 
@@ -157,7 +160,13 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
     private suspend fun checkPause(app: WifiApp, s: AppSettings) {
         val rules = app.store.pauseRules.value.filter { it.enabled }
         if (rules.isEmpty()) return
-        app.routers.withBackgroundSession { a -> applyPause(app, s, rules, a) } ?: applyPause(app, s, rules, null)
+        if (rules.none { PauseSchedule.isPausedNow(it) != it.appliedPaused }) return
+        // ZTE routers allow one admin session, so there is no separate background sign-in: use the app's session,
+        // and if it closed, sign in again the way the app does (unless the user tapped «خروج»).
+        val done = app.routers.withBackgroundSession { a -> applyPause(app, s, rules, a); true }
+        if (done == true) return
+        val a = if (!app.routers.signedOut) runCatching { app.routers.ensureLoggedIn() }.getOrNull() else null
+        applyPause(app, s, rules, a)
     }
 
     private suspend fun applyPause(app: WifiApp, s: AppSettings, rules: List<com.elgamal.wifimanager.data.PauseRule>, a: com.elgamal.wifimanager.router.RouterAdapter?) {
@@ -168,15 +177,20 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             var done = false
             if (canBlock) done = try { a!!.setBlocked(r.mac, r.name, want); true } catch (e: Exception) { false }
             if (done) app.store.updatePauseRules { l -> l.map { if (it.id == r.id) it.copy(appliedPaused = want) else it } }
+            // When it didn't work, try again on the next check (about 15 minutes), but tell the user only once.
+            val failKey = "pausefail_${r.id}_$want"
+            if (done) app.store.putString(failKey, null)
+            else if (app.store.getString(failKey) != null) continue
+            else app.store.putString(failKey, "1")
             Notifier.notify(app, Notifier.CH_GENERAL, 6000 + (r.id.hashCode() and 0xfff),
                 if (want) t(s, "وقت إيقاف ${r.name}", "Time to pause ${r.name}") else t(s, "وقت رجوع ${r.name}", "Time to resume ${r.name}"),
                 when {
                     done && want -> t(s, "وقفت الإنترنت عن ${r.name}.", "Internet paused for ${r.name}.")
                     done -> t(s, "رجّعت الإنترنت لـ ${r.name}.", "Internet resumed for ${r.name}.")
-                    else -> t(s, "الراوتر ما سمحش بالتغيير التلقائي. اضغط هنا وغيّرها من صفحة الراوتر.", "The router didn't allow an automatic change. Tap to do it on the router page.")
+                    a == null -> t(s, "ما قدرتش أدخل الراوتر في الوقت ده، فما غيّرتش حاجة. هحاول تاني كل ربع ساعة، أو افتح التطبيق وادخل الراوتر.", "Couldn't sign in to the router at this time, so nothing changed. I'll try again every 15 minutes, or open the app and sign in.")
+                    else -> t(s, "الراوتر ما نفّذش التغيير. هحاول تاني كل ربع ساعة.", "The router didn't make the change. I'll try again every 15 minutes.")
                 },
-                "router")
-            if (!done) app.store.updatePauseRules { l -> l.map { if (it.id == r.id) it.copy(appliedPaused = want) else it } }
+                "devices")
         }
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -122,6 +123,9 @@ fun SettingsScreen(vm: MainViewModel, go: (String) -> Unit) {
         SectionTitle(t("باقة الموبايل", "Mobile data bundle"))
         AppCard { SecondaryButton(t("استهلاك الباقة", "Data usage"), Modifier.fillMaxWidth()) { go("data") } }
 
+        SectionTitle(t("نسخة احتياطية", "Backup"))
+        BackupCard(vm)
+
         SectionTitle(t("عن التطبيق", "About"))
         AppCard {
             Text(t("راوتري", "My Router") + " " + Updater.currentVersion(vm.wa), fontWeight = FontWeight.Bold)
@@ -190,6 +194,95 @@ private fun OuiCard(vm: MainViewModel) {
 
 /** The «تحديث» tab: opens, looks for the newest version by itself, and one button updates to it. */
 @Composable
+private fun BackupCard(vm: MainViewModel) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pass by remember { mutableStateOf("") }
+    var pass2 by remember { mutableStateOf("") }
+    var mode by remember { mutableStateOf<String?>(null) } // "save" or "load"
+    var pickedFile by remember { mutableStateOf<android.net.Uri?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val tSaved = t("اتحفظت النسخة. خليها في مكان أمين زي جوجل درايف، وافتكر كلمة السر بتاعتها: من غيرها الملف مش هيفتح.",
+        "Backup saved. Keep it somewhere safe like Google Drive, and remember its password: without it the file won't open.")
+    val tLoaded = t("رجّعت كل حاجة: الراوترات بكلمات سرها، أسماء الأجهزة، الإعدادات والمواعيد.", "Restored everything: routers with their passwords, device names, settings and schedules.")
+    val tWrong = t("كلمة سر النسخة غلط.", "Wrong backup password.")
+    val tNotBackup = t("الملف ده مش نسخة احتياطية من راوتري.", "This file isn't a My Router backup.")
+    val tFail = t("مقدرتش أقرا أو أكتب الملف. جرّب مكان تاني.", "Couldn't read or write the file. Try another place.")
+
+    val saver = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val pw = pass
+        busy = true; msg = null
+        scope.launch {
+            msg = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val bytes = com.elgamal.wifimanager.data.Backup.encrypt(com.elgamal.wifimanager.data.Backup.build(vm.store, Updater.currentVersion(vm.wa)), pw)
+                    ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
+                }
+            }.fold({ true to tSaved }, { false to tFail })
+            busy = false; pass = ""; pass2 = ""; mode = null
+        }
+    }
+    val opener = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) { pickedFile = uri; mode = "load"; pass = ""; msg = null } }
+
+    AppCard {
+        Text(t("لو هتمسح التطبيق أو تغيّر الموبايل، اعمل نسخة الأول. أندرويد بيمسح مفتاح التشفير مع التطبيق، فمن غير النسخة كلمة سر الراوتر والأسماء بتروح.",
+            "Before removing the app or changing phones, make a backup. Android erases the encryption key with the app, so without a backup the router password and names are lost."),
+            style = MaterialTheme.typography.bodySmall)
+        Text(t("الملف كله متشفّر بكلمة سر إنت بتختارها، ومفيهوش أي حاجة مكتوبة على المكشوف.",
+            "The whole file is encrypted with a password you choose; nothing in it is readable as plain text."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton(t("اعمل نسخة", "Make backup"), enabled = !busy) { mode = "save"; pass = ""; pass2 = ""; msg = null }
+            SecondaryButton(t("رجّع من نسخة", "Restore"), enabled = !busy) { opener.launch(arrayOf("*/*")) }
+        }
+        if (mode != null) {
+            OutlinedTextField(pass, { pass = it }, label = { Text(t("كلمة سر النسخة", "Backup password")) }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            if (mode == "save") {
+                OutlinedTextField(pass2, { pass2 = it }, label = { Text(t("اكتبها تاني", "Type it again")) }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                if (pass.isNotEmpty() && pass.length < 6) Text(t("٦ حروف أو أرقام على الأقل.", "At least 6 characters."), color = Warn, style = MaterialTheme.typography.bodySmall)
+                else if (pass2.isNotEmpty() && pass2 != pass) Text(t("الاتنين مش زي بعض.", "They don't match."), color = Warn, style = MaterialTheme.typography.bodySmall)
+                PrimaryButton(t("احفظ الملف", "Save file"), enabled = !busy && pass.length >= 6 && pass == pass2) {
+                    saver.launch("Rawtary-backup.rawtary")
+                }
+            } else {
+                PrimaryButton(if (busy) "..." else t("رجّع البيانات", "Restore data"), enabled = !busy && pass.isNotEmpty() && pickedFile != null) {
+                    val uri = pickedFile ?: return@PrimaryButton
+                    val pw = pass
+                    busy = true; msg = null
+                    scope.launch {
+                        msg = try {
+                            val c = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                                com.elgamal.wifimanager.data.Backup.decrypt(bytes, pw)
+                            }
+                            com.elgamal.wifimanager.data.Backup.restore(vm.store, c)
+                            vm.wa.routers.reset()
+                            mode = null; pickedFile = null
+                            true to tLoaded
+                        } catch (e: com.elgamal.wifimanager.data.Backup.WrongPassword) { false to tWrong }
+                        catch (e: com.elgamal.wifimanager.data.Backup.NotABackup) { false to tNotBackup }
+                        catch (e: Exception) { false to tFail }
+                        busy = false; pass = ""
+                    }
+                }
+            }
+            TextButton(onClick = { mode = null; pass = ""; pass2 = ""; pickedFile = null }) { Text(t("إلغاء", "Cancel")) }
+        }
+        msg?.let { (ok, text) -> Text(text, color = if (ok) Good else Warn, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+@Composable
 fun UpdateScreen(vm: MainViewModel) {
     com.elgamal.wifimanager.ui.SubScreen(t("تحديث التطبيق", "App update"), null) {
         UpdateCard(vm)
@@ -247,6 +340,9 @@ private fun UpdateCard(vm: MainViewModel) {
 
     AppCard {
         Text(t("نسختك دلوقتي: ", "Your version: ") + Updater.currentVersion(ctx), fontWeight = FontWeight.Medium)
+        Text(t("التحديث من هنا بيتسطب فوق النسخة اللي عندك ومش بيمسح حاجة. ما تمسحش التطبيق قبل التحديث. لو لازم تمسحه، اعمل «نسخة احتياطية» من الإعدادات الأول.",
+            "Updating from here installs over your version and keeps everything. Don't remove the app before updating; if you must, make a Backup in Settings first."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SecondaryButton(if (busy && progress == null) "..." else t("دوّر على تحديث", "Check for update"), enabled = !busy) {
                 busy = true; msg = null; file = null
@@ -261,6 +357,17 @@ private fun UpdateCard(vm: MainViewModel) {
         }
         // Old way, only while the releases repo is still private and no token is saved.
         if (!hasToken && check is Updater.Check.NoToken) {
+            Text(t("عشان التحديث يشتغل من هنا، اعمل الخطوات دي مرة واحدة من حساب جيت هاب بتاعك:", "To make updates work from here, do this once on your GitHub account:"),
+                fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
+            listOf(
+                t("افتح github.com/Mahmoud-Elgamal2026/router-app-releases", "Open github.com/Mahmoud-Elgamal2026/router-app-releases"),
+                t("اضغط Settings فوق", "Tap Settings at the top"),
+                t("انزل لآخر الصفحة عند Danger Zone واضغط Change visibility", "Scroll to Danger Zone at the bottom and tap Change visibility"),
+                t("اختار Make public وأكّد", "Choose Make public and confirm"),
+                t("ارجع هنا واضغط «دوّر على تحديث»", "Come back here and tap \"Check for update\"")
+            ).forEachIndexed { i, step -> Text("${i + 1}. $step", style = MaterialTheme.typography.bodySmall) }
+            Text(t("المشروع ده فيه ملفات التطبيق بس، مفيهوش الكود ولا أي كلمة سر.", "That repo holds only the app files, not the code or any password."),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             var showTokenForm by remember { mutableStateOf(false) }
             if (!showTokenForm) {
                 SecondaryButton(t("عندي مفتاح جيت هاب", "I have a GitHub token")) { showTokenForm = true }

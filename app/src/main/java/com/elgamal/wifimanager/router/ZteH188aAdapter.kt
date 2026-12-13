@@ -384,25 +384,57 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
 
     override suspend fun setBlocked(mac: String, name: String?, blocked: Boolean) {
         requireLogin()
-        val (view, tag) = macFilterPage() ?: throw RouterException(FailReason.NOT_SUPPORTED)
+        val first = macFilterPage() ?: throw RouterException(FailReason.NOT_SUPPORTED)
         val m = Mac.normalize(mac)
-        if (!blocked) {
-            // Unblock = delete this device's own entry from the router's MAC filter list.
-            val entries = macFilterEntries().filter { Mac.normalize(it["MACAddress"]) == m }
-            if (entries.isEmpty()) { log.add("unblock", true, "not in the block list"); return }
-            for (e in entries) apply(view, tag, linkedMapOf(
-                "IF_ACTION" to "Delete", "_InstID" to (e["_InstID"] ?: continue), "_sessionTOKEN" to (sessionToken ?: "")))
-            return
+        // The page the app found first, then any other MAC filter page this router's own UI uses.
+        val pages = (listOf(first) + otherMacFilterPages(first)).distinct()
+        var last: RouterException? = null
+        for ((view, tag) in pages) {
+            try {
+                blockOn(view, tag, m, mac, name, blocked)
+                if (macPage != view to tag) { macPage = view to tag; log.add("block page", true, "switched to $tag") }
+                return
+            } catch (e: RouterException) {
+                if (e.reason == FailReason.SESSION_EXPIRED) throw e
+                last = e
+                log.add("block", false, "$tag: ${e.detail ?: e.reason}")
+            }
         }
-        if (macFilterEntries().any { Mac.normalize(it["MACAddress"]) == m }) return
-        apply(view, tag, linkedMapOf(
-            "IF_ACTION" to "Apply",
-            "_InstID" to "-1",
-            "MACAddress" to mac.uppercase(),
-            "Name" to (name ?: "blocked"),
-            "Enable" to "1",
-            "_sessionTOKEN" to (sessionToken ?: "")
-        ))
+        throw last ?: RouterException(FailReason.HTTP_ERROR)
+    }
+
+    /** One try on one page, and one more after a short wait when the router answers SessionTimeout to a live session. */
+    private suspend fun blockOn(view: String, tag: String, m: String?, mac: String, name: String?, blocked: Boolean) {
+        suspend fun entries() = readQuiet(view, tag)?.let { b -> Xml.parseZteObjects(b).values.flatten().filter { it["MACAddress"] != null } } ?: emptyList()
+        suspend fun once() {
+            if (!blocked) {
+                val mine = entries().filter { Mac.normalize(it["MACAddress"]) == m }
+                if (mine.isEmpty()) { log.add("unblock", true, "not in the block list"); return }
+                for (e in mine) apply(view, tag, linkedMapOf(
+                    "IF_ACTION" to "Delete", "_InstID" to (e["_InstID"] ?: continue), "_sessionTOKEN" to (sessionToken ?: "")))
+                return
+            }
+            if (entries().any { Mac.normalize(it["MACAddress"]) == m }) return
+            apply(view, tag, linkedMapOf(
+                "IF_ACTION" to "Apply",
+                "_InstID" to "-1",
+                "MACAddress" to mac.uppercase(),
+                "Name" to (name ?: "blocked"),
+                "Enable" to "1",
+                "_sessionTOKEN" to (sessionToken ?: "")
+            ))
+        }
+        try { once() } catch (e: RouterException) {
+            if (e.reason == FailReason.SESSION_EXPIRED || e.detail?.endsWith("refused") != true) throw e
+            kotlinx.coroutines.delay(1500)
+            once()
+        }
+    }
+
+    private suspend fun otherMacFilterPages(skip: Pair<String, String>): List<Pair<String, String>> {
+        val re = Regex("(?i)macfilter|mac_filter|filtermac|wlanmac|accesscontrol|accessctrl|wlan_?acl|macacl|aclconf")
+        return PageMap.all().filter { (v, t) -> v.isNotEmpty() && re.containsMatchIn(t) && !NEVER_TOUCH.containsMatchIn(t) && (v to t) != skip }
+            .distinctBy { it.second }.filter { (v, t) -> readQuiet(v, t) != null }
     }
 
     private suspend fun macFilterEntries(): List<Map<String, String>> {

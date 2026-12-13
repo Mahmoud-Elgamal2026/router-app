@@ -102,6 +102,11 @@ import androidx.compose.foundation.clickable
 import kotlinx.coroutines.launch
 
 @Composable
+/** Words routers use when they turn a sign-in away because someone else is already signed in. */
+fun busySession(text: String): Boolean = Regex(
+    "(?i)already\\s*(logged|log|signed|login)|another\\s*(user|session|admin)|other\\s*user|been\\s*logged|max(imum)?\\s*(user|session|login)|too\\s*many\\s*user|is\\s*logging|preempt|has\\s*logged\\s*in|logged\\s*in\\s*(elsewhere|from)|session\\s*exist|مستخدم\\s*(آخر|اخر|تاني)|مسجل\\s*الدخول\\s*بالفعل|جلسة\\s*أخرى"
+).containsMatchIn(text)
+
 fun routerErrorText(e: RouterException): String = when (e.reason) {
     FailReason.WRONG_PASSWORD -> if (e.detail == "no password") t("اكتب كلمة سر صفحة الراوتر الأول.", "Type the router page password first.")
         else t("الراوتر نفسه رد إن اسم المستخدم أو كلمة السر مش مظبوطين", "The router itself said the username or password is wrong") +
@@ -109,7 +114,8 @@ fun routerErrorText(e: RouterException): String = when (e.reason) {
             t(". اتأكد إن اسم المستخدم زي اللي بتكتبه في كروم (غالبًا admin)، وإن كلمة السر هي بتاعة صفحة الراوتر مش الواي فاي. لو نفس البيانات بتفتح في كروم، دوس «جرّب تاني بطريقة تانية».",
               ". Check the username matches what you use in Chrome (usually admin) and the password is the router page one, not Wi-Fi. If the same details open in Chrome, tap \"Try another way\".")
     FailReason.LOCKED -> t("الراوتر قفل الدخول مؤقتًا بعد محاولات كتير${e.lockSeconds?.let { "، استنى $it ثانية" } ?: ""}.", "The router locked sign-in after too many tries${e.lockSeconds?.let { "; wait $it seconds" } ?: ""}.")
-    FailReason.OTHER_USER -> t("في حد تاني فاتح صفحة الراوتر دلوقتي. اقفلها من الجهاز التاني أو استنى ٥ دقايق.", "Someone else has the router page open. Close it on the other device or wait 5 minutes.")
+    FailReason.OTHER_USER -> t("في جلسة تانية مفتوحة على الراوتر دلوقتي (غالبًا صفحته مفتوحة في كروم أو على جهاز تاني)، والراوتر ده بيسمح بدخول واحد بس. اقفلها، استنى دقيقة، وجرّب تاني.",
+        "Another session is open on the router (usually its page in Chrome or on another device), and it allows one sign-in at a time. Close it, wait a minute, and try again.")
     FailReason.UNREACHABLE -> t("مش قادر أوصل للراوتر على العنوان ده (مش مشكلة كلمة سر). اتأكد إنك على الواي فاي بتاعه، وإن العنوان 192.168.1.1، وجرب «اكتشف».", "Can't reach the router at this address (not a password problem). Make sure you're on its Wi-Fi, the address is 192.168.1.1, and try \"Detect\".")
     FailReason.UNKNOWN_FIRMWARE -> t("نسخة برنامج الراوتر دي مختلفة عن المعروف. سجّل دخول من «صفحة الراوتر» جوه التطبيق، وابعتلي «ملف التشخيص» عشان أضيف دعمها.", "This router firmware is different from the known ones. Sign in on the router page inside the app, and send the diagnostic file so support can be added.")
     FailReason.SESSION_EXPIRED -> t("الجلسة خلصت. سجّل دخول تاني.", "Session expired. Sign in again.")
@@ -505,13 +511,22 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
         webError?.let { e ->
             Text(
                 when (e) {
-                    is WebLogin.Outcome.Rejected -> t("الراوتر ما قبلش الدخول.", "The router didn't accept the sign-in.") +
+                    is WebLogin.Outcome.Rejected -> if (busySession(e.pageMessage + " " + e.shape))
+                        t("الراوتر رافض الدخول عشان في جلسة تانية مفتوحة عليه (الراوتر ده بيسمح بدخول واحد بس في نفس الوقت). اقفل صفحة الراوتر في كروم أو على أي جهاز تاني، استنى دقيقة، واضغط «حاول تاني».",
+                            "The router refused because another session is open on it (it allows one sign-in at a time). Close the router page in Chrome or on any other device, wait a minute, and tap \"Try again\".")
+                    else t("الراوتر ما قبلش الدخول.", "The router didn't accept the sign-in.") +
                         (if (e.pageMessage.isNotBlank()) t(" صفحة الراوتر بتقول: ", " The router page says: ") + e.pageMessage else "") +
                         t(" اتأكد إن اسم المستخدم والباسورد هما نفس اللي بتدخل بيهم في كروم.", " Check the username and password are the ones you use in Chrome.")
                     is WebLogin.Outcome.NoForm -> t("صفحة الراوتر فتحت بس ما لقيتش فيها خانة الباسورد. اضغط «انسخ التفاصيل» وابعتهالي.", "The router page opened but no password box was found. Tap \"Copy details\" and send them.")
                     is WebLogin.Outcome.NoPage -> if (e.detail.contains("no-wifi"))
                         t("الموبايل مش متوصّل بواي فاي دلوقتي، فمش هيقدر يوصل للراوتر. وصّل الموبايل بواي فاي البيت واضغط «دخول».",
                             "The phone isn't on Wi-Fi right now, so it can't reach the router. Connect to the home Wi-Fi and tap Sign in.")
+                    else if (e.detail.contains("net:mobile") || e.detail.contains("wifi-no-internet"))
+                        t("الموبايل متوصّل بالواي فاي بس أندرويد شايف إن الواي فاي ده مفيهوش نت، فبيبعت الطلبات على الموبايل داتا. التطبيق حاول يبعت للراوتر على الواي فاي والراوتر ما ردّش. اقفل الموبايل داتا دقيقة واضغط «حاول تاني».",
+                            "The phone is on Wi-Fi but Android thinks it has no internet, so it prefers mobile data. The app tried the router over Wi-Fi and it didn't answer. Turn mobile data off for a minute and tap \"Try again\".")
+                    else if (e.detail.contains("ERR_CONNECTION_TIMED_OUT") || e.detail.contains("ERR_ADDRESS_UNREACHABLE") || e.detail.contains("ERR_CONNECTION_REFUSED") || e.detail.contains("err:-8") || e.detail.contains("err:-6"))
+                        t("الموبايل على الواي فاي، بس مفيش رد من الراوتر على العنوان ${p.host}. اتأكد إن الواي فاي ده جاي من الراوتر نفسه مش من مقوّي، وإن العنوان صح، واضغط «حاول تاني».",
+                            "The phone is on Wi-Fi, but nothing answers at ${p.host}. Check this Wi-Fi comes from the router itself and not an extender, that the address is right, and tap \"Try again\".")
                     else if (e.detail.startsWith("no answer"))
                         t("الراوتر ما ردّش على التطبيق لمدة دقيقة، وده بيحصل لما يكون مشغول أو صفحته مفتوحة في كروم. اقفل صفحة الراوتر في كروم لو مفتوحة، واضغط «دخول» تاني بعد دقيقة.",
                             "The router didn't answer the app for a minute. This happens when it's busy or its page is open in Chrome. Close the router page in Chrome if it's open, and tap Sign in again after a minute.")
@@ -541,6 +556,14 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                 vm.wa.routers.reset()
                 webError = null
                 signInNow()
+            }
+            if (e !is WebLogin.Outcome.Cert) PrimaryButton(t("حاول تاني", "Try again"), enabled = !webBusy && !state.busy) {
+                webError = null
+                if (pass.isNotEmpty()) signInNow()
+                else {
+                    webBusy = true; autoBusy = true
+                    vm.quietSignIn { ok -> webBusy = false; autoBusy = false; if (!ok) webError = vm.wa.routers.lastQuietOutcome }
+                }
             }
             if (e is WebLogin.Outcome.NoForm || e is WebLogin.Outcome.NoPage || e is WebLogin.Outcome.Rejected) SecondaryButton(t("انسخ التفاصيل", "Copy details")) {
                 val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager

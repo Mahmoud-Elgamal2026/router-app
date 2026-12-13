@@ -265,20 +265,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
             val m = com.elgamal.wifimanager.core.Mac.normalize(mac) ?: mac
             a.setBlocked(m, name, !on)
-            delay(800)
-            val now = runCatching { a.blockedMacs() }.getOrNull()
+            // Read the router's list back a few times: some routers apply the filter a few seconds later.
+            var now: Set<String>? = null
+            var worked = false
+            for (wait in longArrayOf(800, 2000, 4000)) {
+                delay(wait)
+                val read = runCatching { a.blockedMacs() }.getOrNull()
+                    ?: runCatching { wa.routers.ensureLoggedIn()?.blockedMacs() }.getOrNull()
+                if (read != null) {
+                    now = read
+                    if ((m in read) == !on) { worked = true; break }
+                }
+            }
             _blocked.value = now ?: (if (on) _blocked.value - m else _blocked.value + m)
-            val worked = now == null || (m in now) == !on
-            _toggleMsg.value = worked to when {
-                !worked -> "الراوتر قبل الأمر بس لسه ما طبّقهوش. جرّب تاني بعد دقيقة."
-                on -> "رجعت النت لـ $label."
-                else -> "فصلت النت عن $label. تقدر ترجّعه من نفس المفتاح."
+            _toggleMsg.value = (worked || now == null) to when {
+                now == null -> if (on) "بعت للراوتر يرجّع النت لـ $label، بس مقدرتش أقرا قايمة الراوتر عشان أتأكد. شوف الجهاز نفسه."
+                               else "بعت للراوتر يقطع النت عن $label، بس مقدرتش أقرا قايمة الراوتر عشان أتأكد. شوف الجهاز نفسه."
+                !worked -> "الراوتر قبل الأمر بس الجهاز لسه مش ظاهر في قايمة المحظورين. جرّب تاني بعد دقيقة."
+                on -> "اتأكدت: رجعت النت لـ $label."
+                else -> "اتأكدت: فصلت النت عن $label. تقدر ترجّعه من نفس المفتاح."
             }
         } catch (e: com.elgamal.wifimanager.router.RouterException) {
             _toggleMsg.value = false to (when (e.reason) {
                 com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED -> "الجلسة مع الراوتر خلصت. ادخل للراوتر تاني وجرّب."
                 com.elgamal.wifimanager.router.FailReason.NOT_SUPPORTED -> "راوترك مش بيسمح للتطبيق يقطع النت عن جهاز معيّن."
-                else -> "الراوتر ما نفّذش الأمر. جرّب تاني بعد دقيقة."
+                else -> if (e.detail?.endsWith("refused") == true)
+                    "الراوتر رفض الأمر حتى بعد ما جرّبت تاني ومن صفحة تانية. لو صفحة الراوتر مفتوحة في كروم أو على جهاز تاني اقفلها، استنى دقيقة وجرّب."
+                else "الراوتر ما نفّذش الأمر. جرّب تاني بعد دقيقة."
             })
             throw e
         }

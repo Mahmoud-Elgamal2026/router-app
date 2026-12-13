@@ -167,6 +167,9 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
                 else t("شغال على ${bedRules.size} جهاز: ${hm(bedRules.first().startMinute)} → ${hm(bedRules.first().endMinute)}", "On for ${bedRules.size} device(s): ${hm(bedRules.first().startMinute)} → ${hm(bedRules.first().endMinute)}"),
                 style = MaterialTheme.typography.bodySmall)
             SecondaryButton(t("اختار الأجهزة والمعاد", "Pick devices and time")) { bedtime = true }
+            if (bedRules.isNotEmpty()) Text(t("الراوتر بتاعك مفيهوش مواعيد التطبيق يقدر يستخدمها، فالتطبيق هو اللي بيقطع النت ويرجّعه في المعاد. أندرويد بيسمح له يشتغل كل ربع ساعة تقريبًا، فالمعاد ممكن يتأخر لحد ١٥ دقيقة، ولازم الموبايل يكون في البيت على الواي فاي. لو صفحة الراوتر مفتوحة في كروم ساعتها، ممكن تتقفل. لو المعاد ما اتنفّذش، هيجيلك تنبيه.",
+                    "Your router has no schedules the app can use, so the app itself cuts and restores the internet at the set time. Android lets it run about every 15 minutes, so the time can be up to 15 minutes late, and the phone must be home on the Wi-Fi. If the router page is open in Chrome then, it may close. If a time is missed you'll get a notification."),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         // Online = the router counted data for it in the last few seconds (it is really using internet).
@@ -439,6 +442,9 @@ fun DeviceDetailScreen(vm: MainViewModel, key: String, back: () -> Unit, go: (St
                     }
                 }
                 SecondaryButton(t("أضف جدول إيقاف", "Add pause schedule")) { addRule = true }
+                if (Capability.PAUSE in caps || Capability.BLOCK in caps) Text(t("الراوتر بتاعك مفيهوش مواعيد التطبيق يقدر يستخدمها، فالتطبيق هو اللي بيقطع النت ويرجّعه في المعاد. أندرويد بيسمح له يشتغل كل ربع ساعة تقريبًا، فالمعاد ممكن يتأخر لحد ١٥ دقيقة، ولازم الموبايل يكون في البيت على الواي فاي. لو صفحة الراوتر مفتوحة في كروم ساعتها، ممكن تتقفل. لو المعاد ما اتنفّذش، هيجيلك تنبيه.",
+                    "Your router has no schedules the app can use, so the app itself cuts and restores the internet at the set time. Android lets it run about every 15 minutes, so the time can be up to 15 minutes late, and the phone must be home on the Wi-Fi. If the router page is open in Chrome then, it may close. If a time is missed you'll get a notification."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (Capability.PAUSE !in caps) Text(
                     t("الراوتر بتاعك مش بيسمح للتطبيق يوقف جهاز لوحده، فهيجيلك تنبيه في المعاد وتضغط عليه تقفله من صفحة الراوتر. لو شغلت «تغيير مباشر في الراوتر» من الإعدادات، التطبيق هيجرب يعملها لوحده.",
                         "Your router doesn't let the app pause a device by itself, so you'll get a reminder at the time to do it on the router page. With \"Direct router changes\" on in Settings, the app tries it by itself."),

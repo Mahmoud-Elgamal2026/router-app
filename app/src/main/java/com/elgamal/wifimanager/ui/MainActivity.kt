@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val start = intent?.getStringExtra("route")
+        val start = if (savedInstanceState == null) intent?.getStringExtra("route") else null
         requestPermissionsOnce()
         setContent {
             val app = application as WifiApp

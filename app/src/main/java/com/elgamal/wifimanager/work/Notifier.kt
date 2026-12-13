@@ -39,7 +39,7 @@ object Notifier {
     private fun isArabic(context: Context): Boolean =
         (context.applicationContext as? com.elgamal.wifimanager.app.WifiApp)?.store?.settings?.value?.language != "en"
 
-    fun notify(context: Context, channel: String, id: Int, title: String, text: String, route: String? = null) {
+    fun notify(context: Context, channel: String, id: Int, title: String, text: String, route: String? = null, actions: List<Pair<String, String>> = emptyList()) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -54,6 +54,16 @@ object Notifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
             .setContentIntent(pi)
+            .apply {
+                // A button on the notification opens the app straight at that screen (for example: block this device).
+                actions.forEachIndexed { i, (label, r) ->
+                    val ai = Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra("route", r)
+                    }
+                    addAction(0, label, PendingIntent.getActivity(context, id * 10 + i + 1, ai, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                }
+            }
             .build()
         try { NotificationManagerCompat.from(context).notify(id, n) } catch (_: SecurityException) {}
     }
@@ -77,8 +87,8 @@ object Notifier {
         } catch (e: Exception) { false }
     }
 
-    suspend fun alert(context: Context, settings: AppSettings, channel: String, id: Int, title: String, text: String, route: String? = null) {
-        notify(context, channel, id, title, text, route)
+    suspend fun alert(context: Context, settings: AppSettings, channel: String, id: Int, title: String, text: String, route: String? = null, actions: List<Pair<String, String>> = emptyList()) {
+        notify(context, channel, id, title, text, route, actions)
         telegram(settings, "$title\n$text")
     }
 }
