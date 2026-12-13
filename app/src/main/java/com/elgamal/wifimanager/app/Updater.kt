@@ -19,17 +19,21 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
- * Updates the app from the private GitHub repo's releases.
- * The repo is private, so the app needs a read-only token that the user creates and pastes into the app.
+ * Updates the app.
+ * First choice: the public releases repo (router-app-releases), which holds only version.json and the APKs,
+ * so no token is needed.
+ * Fallback while that repo isn't public yet: the private code repo's releases with a read-only token the user saved.
  * No token is built into the APK. The token is stored encrypted (Android Keystore) and only sent to api.github.com.
  */
 object Updater {
     const val REPO = "Mahmoud-Elgamal2026/router-app"
     private const val API = "https://api.github.com/repos/$REPO"
+    const val PUBLIC_REPO = "Mahmoud-Elgamal2026/router-app-releases"
+    private const val RAW = "https://raw.githubusercontent.com/$PUBLIC_REPO/main"
     private const val PREFS = "updater"
     private const val KEY_TOKEN = "token_enc"
 
-    data class Release(val version: String, val notes: String, val assetUrl: String, val size: Long)
+    data class Release(val version: String, val notes: String, val assetUrl: String, val size: Long, val public: Boolean = false)
 
     sealed class Check {
         object NoToken : Check()
@@ -71,8 +75,38 @@ object Updater {
         return false
     }
 
+    private sealed class Pub {
+        data class Found(val check: Check) : Pub()
+        object NotThere : Pub()      // repo still private or file missing
+        data class NetError(val detail: String) : Pub()
+    }
+
+    /** Reads version.json from the public releases repo. No token. */
+    private fun checkPublic(ctx: Context): Pub = try {
+        val req = Request.Builder().url("$RAW/version.json?t=${System.currentTimeMillis() / 60000}")
+            .header("Cache-Control", "no-cache").build()
+        client.newCall(req).execute().use { r ->
+            if (r.code == 404 || r.code == 403 || r.code == 401) return Pub.NotThere
+            if (!r.isSuccessful) return Pub.NetError("HTTP ${r.code}")
+            val j = JSONObject(r.body?.string().orEmpty())
+            val version = j.optString("versionName").removePrefix("v")
+            val apk = j.optString("apk")
+            // Only a plain file inside this repo's apk/ folder.
+            if (version.isBlank() || !apk.startsWith("apk/") || !apk.endsWith(".apk", true) || apk.contains("..") || apk.contains("//"))
+                return Pub.NetError("bad version.json")
+            val local = currentVersion(ctx)
+            val remoteCode = j.optLong("versionCode", 0)
+            val newer = if (remoteCode > 0) remoteCode > code(selfInfo(ctx)) else isNewer(version, local)
+            Pub.Found(if (newer) Check.Available(Release(version, j.optString("notes"), "$RAW/$apk", j.optLong("size", 0), public = true)) else Check.UpToDate(local))
+        }
+    } catch (e: Exception) {
+        Pub.NetError(e.javaClass.simpleName)
+    }
+
     suspend fun check(ctx: Context): Check = withContext(Dispatchers.IO) {
-        val tok = token(ctx) ?: return@withContext Check.NoToken
+        val pub = checkPublic(ctx)
+        if (pub is Pub.Found) return@withContext pub.check
+        val tok = token(ctx) ?: return@withContext if (pub is Pub.NetError) Check.Failed(pub.detail) else Check.NoToken
         try {
             val req = Request.Builder().url("$API/releases/latest")
                 .header("Authorization", "Bearer $tok")
@@ -104,14 +138,13 @@ object Updater {
 
     /** Downloads the APK to the app's own cache. The token goes to api.github.com only: OkHttp drops it on the redirect to the file host. */
     suspend fun download(ctx: Context, rel: Release, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
-        val tok = token(ctx) ?: error("no token")
+        val tok = if (rel.public) null else (token(ctx) ?: error("no token"))
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         val out = File(dir, "Router.apk")
         val part = File(dir, "Router.apk.part")
-        val req = Request.Builder().url(rel.assetUrl)
-            .header("Authorization", "Bearer $tok")
-            .header("Accept", "application/octet-stream")
-            .build()
+        val req = Request.Builder().url(rel.assetUrl).apply {
+            if (tok != null) header("Authorization", "Bearer $tok").header("Accept", "application/octet-stream")
+        }.build()
         client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) error("HTTP ${r.code}")
             val body = r.body ?: error("empty")

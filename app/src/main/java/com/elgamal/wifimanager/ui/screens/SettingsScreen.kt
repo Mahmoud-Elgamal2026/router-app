@@ -217,17 +217,26 @@ private fun UpdateCard(vm: MainViewModel) {
     val tLatest = t("عندك آخر نسخة.", "You have the latest version.")
     val tPerm = t("اسمح لراوتري إنه يسطّب تطبيقات من الشاشة اللي فتحت، وبعدين ارجع واضغط «سطّب» تاني.", "Allow My Router to install apps on the screen that opened, then come back and press Install again.")
 
-    // With a token saved, look for a new version as soon as the section opens.
+    val tClosed = t("مكان التحديث لسه خاص على جيت هاب. أول ما يبقى عام، التطبيق هيجيب التحديث من غير أي مفتاح.",
+        "The update place on GitHub is still private. Once it's public, the app gets updates with no token.")
+
+    fun show(c: Updater.Check) {
+        when (c) {
+            is Updater.Check.UpToDate -> msg = true to tLatest
+            Updater.Check.BadToken -> msg = false to tBad
+            Updater.Check.NoAccess -> msg = false to tNoAccess
+            Updater.Check.NoToken -> msg = false to tClosed
+            is Updater.Check.Failed -> msg = false to tNet
+            else -> {}
+        }
+    }
+
+    // Look for a new version as soon as the section opens. No token needed once the releases repo is public.
     androidx.compose.runtime.LaunchedEffect(hasToken) {
-        if (hasToken && check == null) {
-            busy = true
+        if (check == null || check is Updater.Check.NoToken) {
+            busy = true; msg = null
             val c = Updater.check(ctx); check = c; busy = false
-            when (c) {
-                is Updater.Check.UpToDate -> msg = true to tLatest
-                Updater.Check.BadToken -> msg = false to tBad
-                Updater.Check.NoAccess -> msg = false to tNoAccess
-                else -> {}
-            }
+            show(c)
         }
     }
 
@@ -238,37 +247,35 @@ private fun UpdateCard(vm: MainViewModel) {
 
     AppCard {
         Text(t("نسختك دلوقتي: ", "Your version: ") + Updater.currentVersion(ctx), fontWeight = FontWeight.Medium)
-        if (!hasToken) {
-            Text(t("عشان التطبيق يجيب التحديث من جيت هاب لوحده، محتاج مفتاح قراءة بس (token) لمشروع router-app، لأن المشروع خاص. اعمله مرة واحدة من جيت هاب وحطه هنا، وبيتحفظ مشفّر على الموبايل ده بس.",
-                "To fetch updates from GitHub by itself, the app needs a read-only token for the router-app repo, because the repo is private. Make it once on GitHub and paste it here. It's stored encrypted on this phone only."),
-                style = MaterialTheme.typography.bodySmall)
-            Text(t("في جيت هاب: Settings ← Developer settings ← Fine-grained tokens ← Generate new token. في Repository access اختار router-app بس، وفي Permissions خلي Contents على Read-only.",
-                "On GitHub: Settings → Developer settings → Fine-grained tokens → Generate new token. Under Repository access pick only router-app, and under Permissions set Contents to Read-only."),
-                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-            OutlinedTextField(token, { token = it.trim() }, label = { Text("GitHub token") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-            SecondaryButton(t("حفظ المفتاح", "Save token"), enabled = token.length >= 20) {
-                Updater.saveToken(ctx, token); token = ""; hasToken = true; check = null; msg = null
-            }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton(if (busy && progress == null) "..." else t("دوّر على تحديث", "Check for update"), enabled = !busy) {
-                    busy = true; msg = null; file = null
-                    scope.launch {
-                        val c = Updater.check(ctx); check = c; busy = false
-                        when (c) {
-                            is Updater.Check.UpToDate -> msg = true to tLatest
-                            Updater.Check.BadToken -> msg = false to tBad
-                            Updater.Check.NoAccess -> msg = false to tNoAccess
-                            is Updater.Check.Failed -> msg = false to tNet
-                            else -> {}
-                        }
-                    }
-                }
-                SecondaryButton(t("امسح المفتاح", "Remove token"), enabled = !busy) {
-                    Updater.clearToken(ctx); hasToken = false; check = null; msg = null; file = null
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SecondaryButton(if (busy && progress == null) "..." else t("دوّر على تحديث", "Check for update"), enabled = !busy) {
+                busy = true; msg = null; file = null
+                scope.launch {
+                    val c = Updater.check(ctx); check = c; busy = false
+                    show(c)
                 }
             }
+            if (hasToken) SecondaryButton(t("امسح المفتاح", "Remove token"), enabled = !busy) {
+                Updater.clearToken(ctx); hasToken = false; check = null; msg = null; file = null
+            }
+        }
+        // Old way, only while the releases repo is still private and no token is saved.
+        if (!hasToken && check is Updater.Check.NoToken) {
+            var showTokenForm by remember { mutableStateOf(false) }
+            if (!showTokenForm) {
+                SecondaryButton(t("عندي مفتاح جيت هاب", "I have a GitHub token")) { showTokenForm = true }
+            } else {
+                Text(t("المفتاح ده قراءة بس لمشروع router-app. بيتحفظ مشفّر على الموبايل ده بس.",
+                    "A read-only token for the router-app repo. It's stored encrypted on this phone only."),
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                OutlinedTextField(token, { token = it.trim() }, label = { Text("GitHub token") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                SecondaryButton(t("حفظ المفتاح", "Save token"), enabled = token.length >= 20) {
+                    Updater.saveToken(ctx, token); token = ""; hasToken = true; check = null; msg = null
+                }
+            }
+        }
+        run {
             val c = check
             if (c is Updater.Check.Available) {
                 Text(t("فيه نسخة جديدة: ", "New version: ") + c.release.version + (if (c.release.size > 0) "  (${c.release.size / 1_000_000} MB)" else ""),
