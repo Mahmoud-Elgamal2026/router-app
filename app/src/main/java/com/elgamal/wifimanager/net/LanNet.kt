@@ -23,6 +23,13 @@ object LanNet {
         cm.allNetworks.firstOrNull { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
     }.getOrNull()
 
+    /** True only when the phone is sure it has no Wi-Fi network right now (false if it can't tell). */
+    @Suppress("DEPRECATION")
+    fun surelyNoWifi(ctx: Context = WifiApp.instance): Boolean = runCatching {
+        val cm = cm(ctx)
+        cm.allNetworks.none { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
+    }.getOrDefault(false)
+
     /** Short note for the error details: which network the phone uses, and whether the Wi-Fi has internet. */
     fun describe(ctx: Context = WifiApp.instance): String = runCatching {
         val cm = cm(ctx)

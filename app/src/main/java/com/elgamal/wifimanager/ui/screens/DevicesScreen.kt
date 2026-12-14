@@ -222,10 +222,10 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
         val toggleMsg by vm.toggleMsg.collectAsState()
         toggleMsg?.let { (ok, msg) -> Text(msg, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = if (ok) Good else Danger, fontWeight = FontWeight.Medium) }
         fun speed(bps: Double): String = (bps * 8 / 1_000_000).let { if (it >= 1) String.format(java.util.Locale.US, "%.1f Mb/s", it) else String.format(java.util.Locale.US, "%.0f kb/s", bps * 8 / 1000) }
-        var turnOff by remember { mutableStateOf<Pair<String, String>?>(null) } // mac, name
         fun toggle(mac: String?, name: String, on: Boolean) {
             if (mac == null) return
-            if (on) vm.setDeviceInternet(mac, name, true).invokeOnCompletion { vm.scanDevices() } else turnOff = mac to name
+            // one tap: Off cuts its internet (it goes offline), On gives it back; either can be undone with the other button
+            vm.setDeviceInternet(mac, name, on).invokeOnCompletion { vm.scanDevices() }
         }
         @Composable fun rowFor(d: Device) {
             val m = Mac.normalize(d.mac)
@@ -260,16 +260,10 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
                             Text(listOfNotNull(if (isBlocked) t("محظور", "Blocked") else null, mac, if (seen > 0) t("آخر ظهور ", "last seen ") + fmt.format(java.util.Date(seen)) else null).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall, color = if (isBlocked) Danger else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (mac != null && canBlock) androidx.compose.material3.Switch(checked = !isBlocked, enabled = canBlock, onCheckedChange = { on -> toggle(mac, name, on) })
+                        if (mac != null && canBlock && router.loggedIn) OnOffButton(internetOn = !isBlocked) { on -> toggle(mac, name, on) }
                     }
                 }
             }
-        }
-        turnOff?.let { (mac, nm) ->
-            ConfirmDialog(t("أقفل النت عن $nm؟", "Turn off internet for $nm?"), t("الجهاز ده هيتمنع من الإنترنت لحد ما ترجّع المفتاح يفتح تاني.", "This device loses internet until you switch it back on."),
-                t("اقفل", "Turn off"), danger = true,
-                onConfirm = { vm.setDeviceInternet(mac, nm, false).invokeOnCompletion { vm.scanDevices() } },
-                onDismiss = { turnOff = null })
         }
         renaming?.let { d ->
             RenameDeviceDialog(vm, d.key, d.customName ?: d.bestName ?: "", d.ip, d.mac) { renaming = null }
@@ -285,6 +279,16 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
         }
         Spacer(Modifier.height(20.dp))
     }
+}
+
+/** "Off" (red) next to a device that has internet, "On" (green) next to one that's cut off. */
+@Composable
+private fun OnOffButton(internetOn: Boolean, onToggle: (Boolean) -> Unit) {
+    if (internetOn) androidx.compose.material3.OutlinedButton(onClick = { onToggle(false) },
+        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Danger),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Danger)) { Text(t("أوف", "Off"), fontWeight = FontWeight.Bold) }
+    else androidx.compose.material3.Button(onClick = { onToggle(true) },
+        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Good, contentColor = androidx.compose.ui.graphics.Color.White)) { Text(t("أون", "On"), fontWeight = FontWeight.Bold) }
 }
 
 @Composable
@@ -316,9 +320,10 @@ private fun DeviceRow(d: Device, unknown: Boolean, onRename: () -> Unit, usage: 
         }
         if (internetOn != null || unknown) Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (unknown) t("مش متسمّي ولا معلّم إنه معروف. لو مش تبعك اقفل عنه النت.", "Not named or marked as known. Turn its internet off if it isn't yours.")
-                else t("النت للجهاز ده", "Internet for this device"),
+                else if (internetOn == false) t("النت مقفول عنه. دوس «أون» يرجع.", "Its internet is off. Tap On to bring it back.")
+                else t("دوس «أوف» يقطع عنه النت.", "Tap Off to cut its internet."),
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (internetOn != null) androidx.compose.material3.Switch(checked = internetOn, enabled = switchEnabled, onCheckedChange = onToggle)
+            if (internetOn != null && switchEnabled) OnOffButton(internetOn, onToggle)
         }
     }
 }

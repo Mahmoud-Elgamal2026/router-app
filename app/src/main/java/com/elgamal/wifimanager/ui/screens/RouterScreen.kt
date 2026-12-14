@@ -462,6 +462,8 @@ private fun LoginCard(vm: MainViewModel, p: RouterProfile, go: (String) -> Unit,
                     vm.wa.routers.reset()
                 }
                 val u = user.trim(); val pw = pass; val rem = rememberMe
+                // not on Wi-Fi: say so at once instead of waiting a minute for a router the phone can't reach
+                if (com.elgamal.wifimanager.net.LanNet.surelyNoWifi(ctx)) { webError = WebLogin.Outcome.NoPage("no-wifi"); return }
                 webBusy = true; webError = null
                 scope.launch {
                     val prof = runCatching { vm.wa.routers.fixHost() }.getOrNull() ?: vm.wa.routers.active() ?: p
