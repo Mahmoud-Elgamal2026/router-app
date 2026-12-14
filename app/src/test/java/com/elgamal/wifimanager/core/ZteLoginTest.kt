@@ -104,4 +104,17 @@ class RouterTunerTest {
         org.junit.Assert.assertEquals(1, items.count { it.key == com.elgamal.wifimanager.router.TuneKey.SECURITY })
         org.junit.Assert.assertTrue(com.elgamal.wifimanager.router.RouterTuner.fields(pages).none { it.name.contains("Pass") })
     }
+
+    @org.junit.Test fun fiveGhzStaysOnChannelsEveryCountryAllows() {
+        val R = com.elgamal.wifimanager.router.RouterTuner
+        val radio = mapOf("_InstID" to "DEV.WIFI.RD2", "Band" to "5GHz", "Channel" to "36", "BandWidth" to "80MHz")
+        org.junit.Assert.assertEquals(listOf(36, 40, 44, 48), R.allowedChannels(radio, com.elgamal.wifimanager.core.Band.GHZ_5))
+        org.junit.Assert.assertEquals(listOf(36, 40, 149), R.allowedChannels(radio + ("PossibleChannels" to "36,40,52,149"), com.elgamal.wifimanager.core.Band.GHZ_5))
+        // busy 36, empty 149 nearby: 149 is never suggested when the router doesn't list it
+        val scan = (1..4).map { AccessPoint("n$it", "aa:00:00:00:00:0$it", 5180, -45) } + AccessPoint("Home", "bb:00:00:00:00:01", 5180, -40)
+        val items = R.suggest(listOf(page("wlanAdvanced", mapOf("OBJ_WLANSETTING_ID" to listOf(radio)))), null, null, null, scan, "Home", null)
+        val ch = items.first { it.key == com.elgamal.wifimanager.router.TuneKey.CHANNEL_5 }
+        org.junit.Assert.assertTrue(ch.suggested == null || ch.suggested!!.toInt() in 36..48)
+        org.junit.Assert.assertTrue(ch.allowed!!.none { it == "149" })
+    }
 }

@@ -579,6 +579,9 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             val f = linkedMapOf("IF_ACTION" to "Apply")
             k.third?.let { f["_InstID"] = it }
             list.forEach { (field, value) -> f[field.name] = value }
+            // a fixed channel only sticks when the page's own "auto channel" switch is off, so turn it off with it
+            val extra = autoChannelOff(k.first, k.second, k.third, list)
+            f.putAll(extra)
             f["_sessionTOKEN"] = sessionToken ?: ""
             val firstTry = runCatching { apply(k.first, k.second, f) }
             firstTry.exceptionOrNull()?.let { if (it is RouterException && it.reason == FailReason.SESSION_EXPIRED) throw it }
@@ -593,10 +596,32 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             k.third?.let { full["_InstID"] = it }
             obj.forEach { (name, value) -> if (!name.startsWith("_")) full[name] = value }
             list.forEach { (field, value) -> full[field.name] = value }
+            full.putAll(extra)
             full["_sessionTOKEN"] = sessionToken ?: ""
             log.add("write again (whole page)", true, k.second)
             apply(k.first, k.second, full)
         }
+    }
+
+    private val autoChannelKey = Regex("(?i)auto_?channel(_?enabled?)?|channel_?auto|autochan(nel)?mode|channelmode")
+
+    /** The page's "auto channel" switch set to manual, when a channel number other than 0 (auto) is being written. */
+    private suspend fun autoChannelOff(view: String, tag: String, instId: String?, list: List<Pair<TuneField, String>>): Map<String, String> {
+        val ch = list.firstOrNull { it.first.name.equals("Channel", true) }?.second?.toIntOrNull() ?: return emptyMap()
+        if (ch == 0) return emptyMap()
+        val obj = readQuiet(view, tag)?.let { body ->
+            Xml.parseZteObjects(body).values.flatten().firstOrNull { o -> (instId == null || o["_InstID"] == instId) && o.containsKey("Channel") }
+        } ?: return emptyMap()
+        val out = HashMap<String, String>()
+        obj.keys.filter { autoChannelKey.matches(it) }.forEach { key ->
+            when (obj[key]?.lowercase()) {
+                "1" -> out[key] = "0"
+                "true" -> out[key] = "false"
+                "auto" -> out[key] = if (obj[key] == "Auto") "Manual" else "manual"
+            }
+        }
+        if (out.isNotEmpty()) log.add("channel: auto off", true, out.keys.joinToString())
+        return out
     }
 
     override suspend fun wan(): WanInfo {

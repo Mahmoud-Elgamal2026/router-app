@@ -70,7 +70,9 @@ data class TuneItem(
     /** ticked by default (UPnP isn't, because games may need it) */
     val preselect: Boolean = true,
     /** a second value that is set together with [field], like the second DNS server */
-    val alt: TuneField? = null
+    val alt: TuneField? = null,
+    /** values the router accepts here (channels this router lists, or the safe 5 GHz ones), when known */
+    val allowed: List<String>? = null
 ) {
     val id get() = key.name + (label?.let { ":$it" } ?: "") + (field?.instId?.let { "@$it" } ?: "")
 }
@@ -121,7 +123,7 @@ object RouterTuner {
                 continue
             }
             val (p, obj, inst) = r
-            out.add(channelItem(band, field(p, obj, inst, "Channel"), scan, mySsid))
+            out.add(channelItem(band, field(p, obj, inst, "Channel"), scan, mySsid, allowedChannels(inst, band)))
             val wk = findKey(inst, Regex("(?i)bandwidth|channelwidth|ht_?bw|bw"))
             out.add(if (wk == null) TuneItem(if (is5) TuneKey.WIDTH_5 else TuneKey.WIDTH_24, null, status = TuneStatus.UNSUPPORTED)
                 else widthItem(band, field(p, obj, inst, wk), scan, mySsid))
@@ -221,20 +223,35 @@ object RouterTuner {
     private fun liveChannel(scan: List<AccessPoint>, mySsid: String?, band: Band) =
         scan.filter { it.ssid == mySsid && it.band == band }.maxByOrNull { it.rssi }?.channel
 
-    fun channelItem(band: Band, f: TuneField, scan: List<AccessPoint>, mySsid: String?): TuneItem {
+    /** 5 GHz channels outside 36-48 are not allowed in every country (Egypt allows none above 64), and a router
+     *  quietly keeps its old channel when sent one its country doesn't allow. So use the channels the router itself
+     *  lists, and when it lists none, only 36-48, which every country allows. */
+    fun allowedChannels(inst: Map<String, String>, band: Band): List<Int> {
+        val listKey = inst.keys.firstOrNull { Regex("(?i)possiblechannels?|channellist|availablechannels?|allowedchannels?|supportchannels?|channelsupport|validchannels?").matches(it) }
+        val listed = listKey?.let { k -> Regex("\\d+").findAll(inst[k] ?: "").mapNotNull { it.value.toIntOrNull() }.filter { it > 0 }.distinct().toList() }.orEmpty()
+        return if (band == Band.GHZ_5) {
+            val safe = (if (listed.isNotEmpty()) listed else listOf(36, 40, 44, 48)).filter { it !in DFS }
+            safe.ifEmpty { listOf(36, 40, 44, 48) }
+        } else listed.ifEmpty { (1..13).toList() }
+    }
+
+    fun channelItem(band: Band, f: TuneField, scan: List<AccessPoint>, mySsid: String?, allowed: List<Int> = emptyList()): TuneItem {
         val key = if (band == Band.GHZ_5) TuneKey.CHANNEL_5 else TuneKey.CHANNEL_24
-        val cur = f.value.toIntOrNull() ?: return TuneItem(key, f.value, field = f, status = TuneStatus.INFO)
+        val ok = allowed.map { it.toString() }.ifEmpty { null }
+        val cur = f.value.toIntOrNull() ?: return TuneItem(key, f.value, field = f, status = TuneStatus.INFO, allowed = ok)
         val effective = if (cur == 0) liveChannel(scan, mySsid, band) else cur
-        if (scan.none { it.band == band && it.ssid != mySsid }) return TuneItem(key, f.value, field = f, status = TuneStatus.OK)
+        if (scan.none { it.band == band && it.ssid != mySsid }) return TuneItem(key, f.value, field = f, status = TuneStatus.OK, allowed = ok)
         val rep = ChannelAnalyzer.analyze(scan, mySsid, band, effective)
-        // on 5 GHz stay off radar (DFS) channels: some phones and TVs don't see them and the router may jump away
-        val best = (if (band == Band.GHZ_5) rep.scores.filter { it.channel !in DFS } else rep.scores).minByOrNull { it.score } ?: return TuneItem(key, f.value, field = f, status = TuneStatus.OK)
+        // on 5 GHz stay off radar (DFS) channels: some phones and TVs don't see them and the router may jump away;
+        // and only suggest channels the router can take
+        val pool = rep.scores.filter { (band != Band.GHZ_5 || it.channel !in DFS) && (allowed.isEmpty() || it.channel in allowed) }
+        val best = pool.minByOrNull { it.score } ?: return TuneItem(key, f.value, field = f, status = TuneStatus.OK, allowed = ok)
         val curScore = effective?.let { e -> rep.scores.firstOrNull { it.channel == e }?.score }
         val gain = curScore?.let { ChannelAnalyzer.congestionPercent(it) - ChannelAnalyzer.congestionPercent(best.score) } ?: 0
         val label = curScore?.let { ChannelAnalyzer.congestionPercent(it).toString() }
         return if (effective != null && best.channel != effective && gain >= 20)
-            TuneItem(key, f.value, best.channel.toString(), f, TuneStatus.CHANGE, label = label)
-        else TuneItem(key, f.value, field = f, status = TuneStatus.OK, label = label)
+            TuneItem(key, f.value, best.channel.toString(), f, TuneStatus.CHANGE, label = label, allowed = ok)
+        else TuneItem(key, f.value, field = f, status = TuneStatus.OK, label = label, allowed = ok)
     }
 
     fun widthItem(band: Band, f: TuneField, scan: List<AccessPoint>, mySsid: String?): TuneItem {

@@ -882,8 +882,8 @@ private fun tuneChoices(i: TuneItem): List<Pair<String, String>> {
     val onOff = listOf("1" to t("شغّال", "On"), "0" to t("مقفول", "Off"))
     return when (i.key) {
         TuneKey.WPS, TuneKey.UPNP, TuneKey.BAND_STEERING, TuneKey.REMOTE_ACCESS -> if (f.value == "0" || f.value == "1") onOff else emptyList()
-        TuneKey.CHANNEL_24 -> if (f.value.toIntOrNull() == null) emptyList() else listOf("0" to t("تلقائي", "Auto")) + (1..13).map { "$it" to "$it" }
-        TuneKey.CHANNEL_5 -> if (f.value.toIntOrNull() == null) emptyList() else listOf("0" to t("تلقائي", "Auto")) + listOf(36, 40, 44, 48, 149, 153, 157, 161).map { "$it" to "$it" }
+        TuneKey.CHANNEL_24 -> if (f.value.toIntOrNull() == null) emptyList() else listOf("0" to t("تلقائي", "Auto")) + (i.allowed ?: (1..13).map { "$it" }).map { it to it }
+        TuneKey.CHANNEL_5 -> if (f.value.toIntOrNull() == null) emptyList() else listOf("0" to t("تلقائي", "Auto")) + (i.allowed ?: listOf("36", "40", "44", "48")).map { it to it }
         TuneKey.SECURITY -> if (f.value in setOf("WPA", "11i", "WPAand11i")) listOf("11i" to "WPA2", "WPAand11i" to "WPA/WPA2") else emptyList()
         TuneKey.DNS -> listOf("1.1.1.1,1.0.0.1" to "Cloudflare (1.1.1.1)", "8.8.8.8,8.8.4.4" to "Google (8.8.8.8)")
         else -> emptyList()

@@ -456,6 +456,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Under "not applied": the page and value name, what the router still holds, and its answer if it refused. */
+    private fun failLine(after: List<com.elgamal.wifimanager.router.TunePage>, changes: List<Pair<com.elgamal.wifimanager.router.TuneField, String>>, err: String?): String {
+        val now = com.elgamal.wifimanager.router.RouterTuner.fields(after)
+        return changes.joinToString(", ") { (f, _) ->
+            val held = now.firstOrNull { it.sameSpot(f) }?.value
+            "${f.tag} ${f.name}" + (held?.let { " = $it" } ?: "")
+        } + (err?.let { " · ${it.take(60)}" } ?: "")
+    }
+
     fun tuneApply(ids: Set<String>) = viewModelScope.launch {
         tuneRun {
             val a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
@@ -465,16 +474,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val old = tuneBackup().second
             saveTuneBackup(old + chosen.mapNotNull { it.field }.filter { f -> old.none { it.sameSpot(f) } })
             val results = HashMap<String, Boolean>()
+            val errs = HashMap<String, String>()
             for (it in chosen) {
                 try { a.writeFields(listOf(it.field!! to it.suggested!!)) } catch (e: RouterException) {
                     if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e
                     results[it.id] = false
+                    errs[it.id] = e.detail ?: e.reason.name
                 }
             }
             delay(1500)
             val after = a.tunePages()
             chosen.forEach { c -> if (results[c.id] != false) results[c.id] = com.elgamal.wifimanager.router.RouterTuner.confirmed(after, c.field!!, c.suggested!!) }
-            val info = chosen.filter { results[it.id] == false }.associate { it.id to "${it.field!!.tag} ${it.field.name}" }
+            val info = chosen.filter { results[it.id] == false }.associate { it.id to failLine(after, listOf(it.field!! to it.suggested!!), errs[it.id]) }
             TuneState(items = tuneItems(a), results = results, scanned = true, failInfo = info)
         }
     }
@@ -486,15 +497,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val old = tuneBackup().second
             saveTuneBackup(old + changes.map { it.first }.filter { f -> old.none { it.sameSpot(f) } })
             var ok = true
+            var err: String? = null
             try { a.writeFields(changes) } catch (e: RouterException) {
                 if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e
                 ok = false
+                err = e.detail ?: e.reason.name
             }
             delay(1500)
             val after = a.tunePages()
             if (ok) ok = changes.all { (f, v) -> com.elgamal.wifimanager.router.RouterTuner.confirmed(after, f, v) }
             TuneState(items = tuneItems(a), results = mapOf(item.id to ok), scanned = true,
-                failInfo = if (ok) emptyMap() else mapOf(item.id to changes.joinToString(", ") { "${it.first.tag} ${it.first.name}" }))
+                failInfo = if (ok) emptyMap() else mapOf(item.id to failLine(after, changes, err)))
         }
     }
 
