@@ -233,35 +233,47 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
             val unknown = !d.isSelf && !d.isGateway && !isBlocked && d.customName == null && known.firstOrNull { it.key == d.key }?.trusted != true
             val r = rateOf(d)
             val nm = d.customName ?: d.bestName ?: d.vendor ?: d.ip
-            DeviceRow(d, unknown, onRename = { renaming = d },
+            // a trusted device (like your own phone) can't be switched off by mistake; untick "trusted" on its page first
+            val trusted = known.firstOrNull { it.key == d.key }?.trusted == true && !isBlocked
+            DeviceRow(d, unknown, onRename = { renaming = d }, onlineNow = d in online,
                 usage = if (r != null && r >= 2000.0) t("بيسحب دلوقتي ", "using now ") + speed(r) else null,
-                internetOn = if (d.isSelf || d.isGateway || m == null || !router.loggedIn) null else !isBlocked,
+                internetOn = if (d.isSelf || d.isGateway || m == null || !router.loggedIn || trusted) null else !isBlocked,
+                trusted = trusted || d.isSelf,
                 switchEnabled = canBlock,
                 onToggle = { on -> toggle(m, nm, on) }) { go("device/${d.key}") }
         }
-        if (online.isNotEmpty()) {
-            Text(t("أونلاين (بيسحب نت دلوقتي)", "Online (using data now)"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontWeight = FontWeight.Bold)
-            online.forEach { rowFor(it) }
-        }
-        if (quiet.isNotEmpty() || gone.isNotEmpty()) Text(t("أوفلاين", "Offline"), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontWeight = FontWeight.Bold)
-        if (quiet.isNotEmpty()) Text(t("متوصلين بالواي فاي بس مش بيسحبوا نت دلوقتي", "On the Wi-Fi but not using data now"),
-            Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // one list: devices using data first, then the quiet ones, then the ones not connected now; each row says which
+        online.forEach { rowFor(it) }
         quiet.forEach { rowFor(it) }
         if (gone.isNotEmpty()) {
-            Text(t("مش متصلين دلوقتي (اتوصلوا قبل كده)", "Not connected now (connected before)"),
-                Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val fmt = remember { java.text.SimpleDateFormat("d/M HH:mm", java.util.Locale.getDefault()) }
             gone.values.sortedByDescending { it.third }.take(60).forEach { (name, mac, seen) ->
                 val isBlocked = mac != null && mac in blockedSet
                 AppCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(name, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(name, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                Pill(t("أوفلاين", "Offline"), MaterialTheme.colorScheme.outline)
+                            }
                             Text(listOfNotNull(if (isBlocked) t("محظور", "Blocked") else null, mac, if (seen > 0) t("آخر ظهور ", "last seen ") + fmt.format(java.util.Date(seen)) else null).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall, color = if (isBlocked) Danger else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (mac != null && canBlock && router.loggedIn) OnOffButton(internetOn = !isBlocked) { on -> toggle(mac, name, on) }
+                        if (mac != null && canBlock && router.loggedIn) OnOffSwitch(internetOn = !isBlocked) { on -> toggle(mac, name, on) }
                     }
+                }
+            }
+        }
+        val cuts by vm.cutLog.collectAsState()
+        if (cuts.isNotEmpty()) {
+            var showCuts by remember { mutableStateOf(false) }
+            val cf = remember { java.text.SimpleDateFormat("d/M HH:mm", java.util.Locale.getDefault()) }
+            AppCard(onClick = { showCuts = !showCuts }) {
+                Text(t("سجل القفل والفتح (${cuts.size})", "Off/on log (${cuts.size})"), fontWeight = FontWeight.SemiBold)
+                if (showCuts) cuts.take(30).forEach { c ->
+                    Text(cf.format(java.util.Date(c.time)) + " · " + c.name + " · " +
+                        (if (c.on) t("أون", "On") else t("أوف", "Off")) + (if (!c.ok) t(" (ما اتنفّذش)", " (failed)") else ""),
+                        style = MaterialTheme.typography.bodySmall, color = if (c.ok) MaterialTheme.colorScheme.onSurfaceVariant else Danger)
                 }
             }
         }
@@ -281,18 +293,23 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
     }
 }
 
-/** "Off" (red) next to a device that has internet, "On" (green) next to one that's cut off. */
+/** One switch per device: «أوف» on the left, «أون» on the right; the side that's in force is bright, the other dim. */
 @Composable
-private fun OnOffButton(internetOn: Boolean, onToggle: (Boolean) -> Unit) {
-    if (internetOn) androidx.compose.material3.OutlinedButton(onClick = { onToggle(false) },
-        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Danger),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Danger)) { Text(t("أوف", "Off"), fontWeight = FontWeight.Bold) }
-    else androidx.compose.material3.Button(onClick = { onToggle(true) },
-        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Good, contentColor = androidx.compose.ui.graphics.Color.White)) { Text(t("أون", "On"), fontWeight = FontWeight.Bold) }
+private fun OnOffSwitch(internetOn: Boolean, onToggle: (Boolean) -> Unit) {
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(t("أوف", "Off"), fontWeight = if (!internetOn) FontWeight.Bold else FontWeight.Normal,
+                color = if (!internetOn) Danger else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+            androidx.compose.material3.Switch(checked = internetOn, onCheckedChange = onToggle,
+                colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = Good, uncheckedTrackColor = Danger.copy(alpha = 0.35f), uncheckedThumbColor = Danger))
+            Text(t("أون", "On"), fontWeight = if (internetOn) FontWeight.Bold else FontWeight.Normal,
+                color = if (internetOn) Good else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+        }
+    }
 }
 
 @Composable
-private fun DeviceRow(d: Device, unknown: Boolean, onRename: () -> Unit, usage: String? = null, internetOn: Boolean? = null, switchEnabled: Boolean = false,
+private fun DeviceRow(d: Device, unknown: Boolean, onRename: () -> Unit, onlineNow: Boolean? = null, trusted: Boolean = false, usage: String? = null, internetOn: Boolean? = null, switchEnabled: Boolean = false,
     onToggle: (Boolean) -> Unit = {}, onClick: () -> Unit) {
     AppCard(onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -316,14 +333,16 @@ private fun DeviceRow(d: Device, unknown: Boolean, onRename: () -> Unit, usage: 
                 internetOn == false || d.blocked -> Pill(t("محظور", "Blocked"), Danger)
                 d.isNew -> Pill(t("جديد", "New"), Warn)
                 unknown -> Pill(t("مش معروف", "Unknown"), Warn)
+                trusted && !d.isGateway -> Pill(t("موثوق", "Trusted"), Good)
+                onlineNow == true -> Pill(t("أونلاين", "Online"), Good)
+                onlineNow == false -> Pill(t("أوفلاين", "Offline"), MaterialTheme.colorScheme.outline)
             }
         }
         if (internetOn != null || unknown) Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (unknown) t("مش متسمّي ولا معلّم إنه معروف. لو مش تبعك اقفل عنه النت.", "Not named or marked as known. Turn its internet off if it isn't yours.")
-                else if (internetOn == false) t("النت مقفول عنه. دوس «أون» يرجع.", "Its internet is off. Tap On to bring it back.")
-                else t("دوس «أوف» يقطع عنه النت.", "Tap Off to cut its internet."),
+                else t("النت للجهاز ده", "Internet for this device"),
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (internetOn != null && switchEnabled) OnOffButton(internetOn, onToggle)
+            if (internetOn != null && switchEnabled) OnOffSwitch(internetOn, onToggle)
         }
     }
 }
@@ -418,7 +437,7 @@ fun DeviceDetailScreen(vm: MainViewModel, key: String, back: () -> Unit, go: (St
             }
             pingText?.let { Text(it) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(k?.trusted == true, { vm.setTrusted(key, it) }); Spacer(Modifier.width(8.dp)); Text(t("جهاز معروف (ما تنبهنيش عليه)", "Known device (no alerts)"))
+                Switch(k?.trusted == true, { vm.setTrusted(key, it) }); Spacer(Modifier.width(8.dp)); Text(t("جهاز موثوق: ما يتقفلش بالغلط ومن غير تنبيهات", "Trusted: can't be switched off by mistake, no alerts"))
             }
         }
 

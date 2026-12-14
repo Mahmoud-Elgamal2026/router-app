@@ -414,15 +414,29 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
                     "IF_ACTION" to "Delete", "_InstID" to (e["_InstID"] ?: continue), "_sessionTOKEN" to (sessionToken ?: "")))
                 return
             }
-            if (entries().any { Mac.normalize(it["MACAddress"]) == m }) return
-            apply(view, tag, linkedMapOf(
-                "IF_ACTION" to "Apply",
-                "_InstID" to "-1",
-                "MACAddress" to mac.uppercase(),
-                "Name" to (name ?: "blocked"),
-                "Enable" to "1",
-                "_sessionTOKEN" to (sessionToken ?: "")
-            ))
+            val list = entries()
+            if (list.any { Mac.normalize(it["MACAddress"]) == m }) return
+            val base = linkedMapOf("IF_ACTION" to "Apply", "_InstID" to "-1")
+            // a rule already on this page shows which other values the router wants with a new one
+            list.firstOrNull()?.forEach { (k, v) -> if (!k.startsWith("_") && k !in setOf("MACAddress", "Name", "Enable")) base[k] = v }
+            base["MACAddress"] = mac.uppercase()
+            base["Name"] = blockName(name)
+            base["Enable"] = "1"
+            base["_sessionTOKEN"] = sessionToken ?: ""
+            try { apply(view, tag, base) } catch (e: RouterException) {
+                if (e.reason == FailReason.SESSION_EXPIRED || e.detail?.endsWith("refused") == true) throw e
+                // the router wants more values than these: send every box the router's own page has, with its defaults
+                val more = pageDefaults(view).filterKeys { it !in base && !it.startsWith("_") }
+                if (more.isEmpty()) throw e
+                log.add("block again (page boxes)", true, more.keys.joinToString().take(120))
+                val full = LinkedHashMap(base); full.remove("_sessionTOKEN"); full.putAll(more)
+                full["MACAddress"] = mac.uppercase(); full["Name"] = blockName(name); full["Enable"] = "1"
+                full["_sessionTOKEN"] = sessionToken ?: ""
+                try { apply(view, tag, full) } catch (e2: RouterException) {
+                    if (e2.reason == FailReason.SESSION_EXPIRED) throw e2
+                    throw RouterException(e.reason, "${e.detail ?: e.reason} / ${e2.detail ?: e2.reason}")
+                }
+            }
         }
         try { once() } catch (e: RouterException) {
             if (e.reason == FailReason.SESSION_EXPIRED || e.detail?.endsWith("refused") != true) throw e
@@ -430,6 +444,36 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             once()
         }
     }
+
+    /** Router names allow only plain letters and numbers on some firmware. */
+    private fun blockName(name: String?): String =
+        (name ?: "").filter { it.isLetterOrDigit() && it.code < 128 }.take(16).ifBlank { "Blocked" }
+
+    /** Each box on the router's own page for [view] and the value it starts with (what the page itself would send). */
+    private suspend fun pageDefaults(view: String): Map<String, String> {
+        val body = runCatching { PAGE_LOCK.withLock { http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax) } }.getOrNull()?.takeIf { it.ok }?.body ?: return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (mt in Regex("(?is)<(input|select)\\b([^>]*)>").findAll(body)) {
+            val attrs = mt.groupValues[2]
+            fun attr(n: String) = Regex("(?i)\\b$n\\s*=\\s*[\"']([^\"']*)[\"']").find(attrs)?.groupValues?.get(1)
+            val type = attr("type")?.lowercase() ?: "text"
+            if (type in setOf("button", "submit", "password", "reset", "file", "image")) continue
+            val raw = attr("name") ?: attr("id") ?: continue
+            val key = raw.removePrefix("Frm_").removePrefix("frm_")
+            if (!Regex("[A-Za-z][A-Za-z0-9]{1,40}").matches(key) || key.startsWith("Btn", true) || passwordLike(key)) continue
+            if (key in out) continue
+            val v = if (mt.groupValues[1].equals("select", true)) {
+                val rest = body.substring(mt.range.last + 1).substringBefore("</select>")
+                (Regex("(?is)<option[^>]*selected[^>]*value\\s*=\\s*[\"']([^\"']*)").find(rest) ?: Regex("(?is)<option[^>]*value\\s*=\\s*[\"']([^\"']*)").find(rest))?.groupValues?.get(1)
+            } else if (type == "checkbox" || type == "radio") {
+                if (Regex("(?i)\\bchecked\\b").containsMatchIn(attrs)) attr("value") ?: "1" else if (type == "checkbox") "0" else null
+            } else attr("value")
+            if (v != null) out[key] = v
+        }
+        return out
+    }
+
+    private fun passwordLike(k: String) = Regex("(?i)pass|psk|key|secret|pwd").containsMatchIn(k)
 
     private suspend fun otherMacFilterPages(skip: Pair<String, String>): List<Pair<String, String>> {
         val re = Regex("(?i)macfilter|mac_filter|filtermac|wlanmac|accesscontrol|accessctrl|wlan_?acl|macacl|aclconf")

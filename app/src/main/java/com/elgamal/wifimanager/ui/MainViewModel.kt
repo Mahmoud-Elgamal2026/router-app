@@ -260,6 +260,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Result of the last internet on/off switch: (worked, Arabic text). */
     val toggleMsg: StateFlow<Pair<Boolean, String>?> = _toggleMsg.asStateFlow()
 
+    /** Who was switched off or back on, and when, newest first (kept on the phone, last 50). */
+    data class CutOff(val time: Long, val name: String, val on: Boolean, val ok: Boolean)
+    private val cutPrefs get() = getApplication<Application>().getSharedPreferences("cutoff_log", android.content.Context.MODE_PRIVATE)
+    private fun readCutLog(): List<CutOff> = runCatching {
+        val a = org.json.JSONArray(cutPrefs.getString("log", "[]"))
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { CutOff(it.getLong("t"), it.getString("n"), it.getBoolean("on"), it.optBoolean("ok", true)) } }
+    }.getOrDefault(emptyList())
+    private val _cutLog = MutableStateFlow(readCutLog())
+    val cutLog: StateFlow<List<CutOff>> = _cutLog.asStateFlow()
+    private fun addCutLog(name: String, on: Boolean, ok: Boolean) {
+        val l = (listOf(CutOff(System.currentTimeMillis(), name, on, ok)) + _cutLog.value).take(50)
+        _cutLog.value = l
+        val a = org.json.JSONArray(); l.forEach { a.put(org.json.JSONObject().put("t", it.time).put("n", it.name).put("on", it.on).put("ok", it.ok)) }
+        cutPrefs.edit().putString("log", a.toString()).apply()
+    }
+
     fun setDeviceInternet(mac: String, name: String?, on: Boolean) = routerRun { st ->
         val label = name ?: mac
         _toggleMsg.value = null
@@ -280,6 +296,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             _blocked.value = now ?: (if (on) _blocked.value - m else _blocked.value + m)
+            addCutLog(label, on, worked || now == null)
             _toggleMsg.value = (worked || now == null) to when {
                 now == null -> if (on) "بعت للراوتر يرجّع النت لـ $label، بس مقدرتش أقرا قايمة الراوتر عشان أتأكد. شوف الجهاز نفسه."
                                else "بعت للراوتر يقطع النت عن $label، بس مقدرتش أقرا قايمة الراوتر عشان أتأكد. شوف الجهاز نفسه."
@@ -288,12 +305,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 else -> "اتأكدت: فصلت النت عن $label. تقدر ترجّعه من نفس المفتاح."
             }
         } catch (e: com.elgamal.wifimanager.router.RouterException) {
+            addCutLog(label, on, false)
             _toggleMsg.value = false to (when (e.reason) {
                 com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED -> "الجلسة مع الراوتر خلصت. ادخل للراوتر تاني وجرّب."
                 com.elgamal.wifimanager.router.FailReason.NOT_SUPPORTED -> "راوترك مش بيسمح للتطبيق يقطع النت عن جهاز معيّن."
                 else -> if (e.detail?.endsWith("refused") == true)
                     "الراوتر رفض الأمر حتى بعد ما جرّبت تاني ومن صفحة تانية. لو صفحة الراوتر مفتوحة في كروم أو على جهاز تاني اقفلها، استنى دقيقة وجرّب."
-                else "الراوتر ما نفّذش الأمر. جرّب تاني بعد دقيقة."
+                else "الراوتر ما نفّذش الأمر، وردّه كان: ${(e.detail ?: e.reason.name).take(80)}. صوّر الرسالة دي وابعتهالي، وتقدر تقفله دلوقتي من صفحة الراوتر من صفحة الجهاز."
             })
             throw e
         }
