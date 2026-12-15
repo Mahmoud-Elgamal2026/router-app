@@ -134,6 +134,8 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
                 "For full names, MAC addresses and blocking, sign in to the router in the Router tab. Without it Android hides some details."), style = MaterialTheme.typography.bodySmall)
         }
         var renaming by remember { mutableStateOf<Device?>(null) }
+        // an offline device: key, name shown, MAC
+        var renamingGone by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
         if (list.isNotEmpty()) Text(t("دوس على ✏️ جنب أي جهاز عشان تسمّيه باسم تعرفه (مثلاً: موبايل ماما). الاسم بيفضل حتى لو الـ IP اتغيّر.",
             "Tap ✏️ next to any device to give it a name you know. The name stays even if the IP changes."),
             Modifier.padding(horizontal = 20.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -247,7 +249,8 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
         quiet.forEach { rowFor(it) }
         if (gone.isNotEmpty()) {
             val fmt = remember { java.text.SimpleDateFormat("d/M HH:mm", java.util.Locale.getDefault()) }
-            gone.values.sortedByDescending { it.third }.take(60).forEach { (name, mac, seen) ->
+            gone.entries.sortedByDescending { it.value.third }.take(60).forEach { (gKey, gv) ->
+                val (name, mac, seen) = gv
                 val isBlocked = mac != null && mac in blockedSet
                 AppCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -259,6 +262,7 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
                             Text(listOfNotNull(if (isBlocked) t("محظور", "Blocked") else null, mac, if (seen > 0) t("آخر ظهور ", "last seen ") + fmt.format(java.util.Date(seen)) else null).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall, color = if (isBlocked) Danger else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        IconButton(onClick = { renamingGone = Triple(gKey, name, mac) }) { Icon(Icons.Filled.Edit, t("غيّر الاسم", "Rename"), tint = MaterialTheme.colorScheme.primary) }
                         if (mac != null && canBlock && router.loggedIn) OnOffSwitch(internetOn = !isBlocked) { on -> toggle(mac, name, on) }
                     }
                 }
@@ -279,6 +283,10 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
         }
         renaming?.let { d ->
             RenameDeviceDialog(vm, d.key, d.customName ?: d.bestName ?: "", d.ip, d.mac) { renaming = null }
+        }
+        renamingGone?.let { (key, name, mac) ->
+            val k = known.firstOrNull { it.key == key }
+            RenameDeviceDialog(vm, key, k?.customName ?: name, k?.ip, mac) { renamingGone = null }
         }
         if (bedtime) BedtimeDialog(
             devices = list.filter { !it.isSelf && !it.isGateway }.mapNotNull { d -> Mac.normalize(d.mac)?.let { it to (d.customName ?: d.bestName ?: d.vendor ?: d.ip) } }.distinctBy { it.first },
@@ -339,7 +347,7 @@ private fun DeviceRow(d: Device, unknown: Boolean, onRename: () -> Unit, onlineN
             }
         }
         if (internetOn != null || unknown) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (unknown) t("مش متسمّي ولا معلّم إنه معروف. لو مش تبعك اقفل عنه النت.", "Not named or marked as known. Turn its internet off if it isn't yours.")
+            Text(if (unknown) t("مش متسمّي. اضغط القلم وسمّيه، ولو مش تبعك اقفل عنه النت.", "Not named. Tap the pencil to name it, or turn its internet off if it isn't yours.")
                 else t("النت للجهاز ده", "Internet for this device"),
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (internetOn != null && switchEnabled) OnOffSwitch(internetOn, onToggle)

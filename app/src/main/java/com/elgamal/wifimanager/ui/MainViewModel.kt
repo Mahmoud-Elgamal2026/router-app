@@ -174,7 +174,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun rename(key: String, name: String?, ip: String? = null, mac: String? = null) {
         val n = name?.trim()?.ifBlank { null }
-        store.updateDevices { l ->
+        store.updateDevices { l0 ->
+            // Named by MAC now: drop the old entry kept by IP, so that name can't land on another device that later gets this IP.
+            val l = if (!key.startsWith("ip:") && ip != null) l0.filterNot { it.key == "ip:$ip" } else l0
             if (l.none { it.key == key }) l + KnownDevice(key = key, ip = ip, mac = mac, customName = n, firstSeen = System.currentTimeMillis())
             else l.map { if (it.key == key) it.copy(customName = n, ip = it.ip ?: ip, mac = it.mac ?: mac) else it }
         }
