@@ -86,3 +86,6 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
 }
+
+// each test's name and result in the build log, so a passing run shows what was checked
+tasks.withType<Test>().configureEach { testLogging { events("passed", "failed", "skipped"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
