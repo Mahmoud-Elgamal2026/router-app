@@ -40,10 +40,10 @@ class ZteBlockMockTest {
     }
 
     /** Answers one request per connection, then closes it (enough for the app's HTTP client). */
-    private fun answer(sock: Socket) = sock.use { so ->
+    private fun answer(sock: Socket): Unit = sock.use { so ->
         val inp = so.getInputStream()
         val head = StringBuilder()
-        while (!head.endsWith("\r\n\r\n")) { val c = inp.read(); if (c < 0) return; head.append(c.toChar()) }
+        while (!head.endsWith("\r\n\r\n")) { val c = inp.read(); if (c < 0) return@use; head.append(c.toChar()) }
         val lines = head.lines()
         val (method, target) = lines[0].split(" ").let { it[0] to it[1] }
         val len = lines.firstOrNull { it.startsWith("Content-Length:", true) }?.substringAfter(":")?.trim()?.toInt() ?: 0
@@ -55,6 +55,7 @@ class ZteBlockMockTest {
         so.getOutputStream().apply {
             write("HTTP/1.1 $code X\r\nContent-Type: text/html\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n".toByteArray()); write(b); flush()
         }
+        Unit
     }
 
     private fun route(method: String, q: Map<String, String>, body: String): Pair<Int, String> = when {
