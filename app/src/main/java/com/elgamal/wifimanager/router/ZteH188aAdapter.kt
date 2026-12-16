@@ -503,7 +503,11 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         http.postForm("/?_type=menuData&_tag=$tag", form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }, ajax)
     }
 
-    private fun refusedAnswer(r: RouterHttp.Res): Boolean { val e = Xml.zteError(r.body); return !r.ok || (e != null && e != "SUCC" && e.isNotBlank()) }
+    /** Not a sure yes: an error, a sign-in page instead of an answer, or no answer at all from the router. */
+    private fun refusedAnswer(r: RouterHttp.Res): Boolean {
+        val e = Xml.zteError(r.body)
+        return !r.ok || ZteLogin.looksLikeLoginPage(r.body) || e == null || (e != "SUCC" && e.isNotBlank())
+    }
 
     private suspend fun apply(view0: String, tag: String, form: Map<String, String>) {
         val view = PageMap.viewFor(tag) ?: view0
@@ -525,6 +529,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         val err = Xml.zteError(r.body)
         log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: ""}")
         if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code}")
+        if (ZteLogin.looksLikeLoginPage(r.body)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
         if (err != null && err != "SUCC" && err.isNotBlank()) {
             if (err.contains("SessionTimeout", true)) {
                 // This router answers SessionTimeout for a page it doesn't let this account use, too;

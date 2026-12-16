@@ -59,9 +59,9 @@ fun BlockDeviceScreen(vm: MainViewModel, macArg: String, back: () -> Unit, go: (
                 style = MaterialTheme.typography.bodyMedium)
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!isBlocked) PrimaryButton(t("اقفل النت عنه", "Cut its internet"), enabled = !state.busy) {
+                if (!isBlocked) PrimaryButton(t("اقفل النت عنه", "Cut its internet")) {
                     asked = true; vm.setDeviceInternet(mac, name, on = false)
-                } else SecondaryButton(t("رجّع النت", "Turn internet back on"), enabled = !state.busy) {
+                } else SecondaryButton(t("رجّع النت", "Turn internet back on")) {
                     asked = true; vm.setDeviceInternet(mac, name, on = true)
                 }
                 SecondaryButton(t("ده جهازي", "It's mine")) { back() }

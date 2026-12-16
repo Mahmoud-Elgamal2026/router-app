@@ -249,7 +249,7 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                         if (!d.active) Pill(t("مش متصل", "offline"), MaterialTheme.colorScheme.outline)
                         val m = com.elgamal.wifimanager.core.Mac.normalize(d.mac)
                         val nm = known?.customName ?: d.name ?: maker ?: d.mac
-                        if (m != null && Capability.BLOCK in adapter?.capabilities.orEmpty()) Switch(checked = m !in blockedSet, enabled = !state.busy, onCheckedChange = { on ->
+                        if (m != null && Capability.BLOCK in adapter?.capabilities.orEmpty()) Switch(checked = m !in blockedSet, onCheckedChange = { on ->
                             if (on) vm.setDeviceInternet(m, nm, true) else cutOff = m to nm
                         })
                     }

@@ -228,12 +228,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val gen = routerGen
         _router.value = _router.value.copy(busy = true, error = null, message = null)
         val next = try {
-            try { block(_router.value).copy(busy = false) }
-            catch (e: RouterException) {
-                // the router closed the session by itself: sign in again quietly and do it once more
-                if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED && wa.routers.ensureLoggedIn() != null) block(_router.value).copy(busy = false)
-                else throw e
+            // never leave the screen waiting forever: after 3 minutes the step ends with a message
+            kotlinx.coroutines.withTimeout(180_000) {
+                try { block(_router.value).copy(busy = false) }
+                catch (e: RouterException) {
+                    // the router closed the session by itself: sign in again quietly and do it once more
+                    if (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED && wa.routers.ensureLoggedIn() != null) block(_router.value).copy(busy = false)
+                    else throw e
+                }
             }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            _router.value.copy(busy = false, message = "الراوتر ما ردّش في الوقت. جرّب تاني.")
         } catch (e: RouterException) {
             _router.value.copy(busy = false, error = e, loggedIn = wa.routers.current()?.loggedIn == true)
         } catch (e: IllegalArgumentException) {
@@ -278,9 +283,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         cutPrefs.edit().putString("log", a.toString()).apply()
     }
 
-    fun setDeviceInternet(mac: String, name: String?, on: Boolean) = routerRun { st ->
+    @Volatile private var blockRunning = false
+
+    /**
+     * Off/On for one device. The user sees right away that the tap landed, the switch can't fire twice at once,
+     * and after 90 seconds at most a message says what happened, even when the router never answers.
+     */
+    fun setDeviceInternet(mac: String, name: String?, on: Boolean): Job {
         val label = name ?: mac
-        _toggleMsg.value = null
+        if (blockRunning) {
+            _toggleMsg.value = false to "لسه بخلّص الأمر اللي قبله. استنى ثواني وجرّب تاني."
+            return viewModelScope.launch {}
+        }
+        blockRunning = true
+        _toggleMsg.value = true to (if (on) "برجّع النت لـ $label... ثواني وأتأكد من الراوتر." else "بقفل النت عن $label... ثواني وأتأكد من الراوتر.")
+        return setDeviceInternetRun(mac, label, name, on).also { it.invokeOnCompletion { blockRunning = false } }
+    }
+
+    private fun setDeviceInternetRun(mac: String, label: String, name: String?, on: Boolean) = routerRun { st ->
+        val finished = kotlinx.coroutines.withTimeoutOrNull(90_000) { setDeviceInternetSteps(mac, label, name, on); true }
+        if (finished == null) {
+            addCutLog(label, on, false)
+            _toggleMsg.value = false to "الراوتر ما ردّش خلال دقيقة ونص، فمش متأكد إن الأمر اتنفّذ. جرّب تاني، ولو اتكرر افتح شاشة الراوتر ← «سجل المحاولات» ← «انسخ التقرير» وابعتهولي."
+        }
+        st
+    }
+
+    private suspend fun setDeviceInternetSteps(mac: String, label: String, name: String?, on: Boolean) {
         try {
             var a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
             val m = com.elgamal.wifimanager.core.Mac.normalize(mac) ?: mac
@@ -330,7 +359,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             })
             throw e
         }
-        st
     }
 
     /** Reads the router's device list again and works out how fast each device is using data. */
