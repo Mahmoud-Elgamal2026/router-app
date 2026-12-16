@@ -72,9 +72,8 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
      */
     var alternate = false
 
-    // the same headers the router's own page sends; some firmware refuses a change without the Referer
-    private val ajax get() = mapOf("X-Requested-With" to "XMLHttpRequest", "Origin" to http.base.trimEnd('/'),
-        "Referer" to http.base.trimEnd('/') + "/", "Accept" to "application/xml, text/xml, */*; q=0.01")
+    // the headers that worked up to 1.1.33 (the Accept header added in 1.1.34 came back with HTTP 400 on changes)
+    private val ajax get() = mapOf("X-Requested-With" to "XMLHttpRequest", "Origin" to http.base.trimEnd('/'))
 
     override suspend fun login(username: String, password: String) {
         val started = epoch
@@ -421,27 +420,45 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             }
             val list = entries()
             if (list.any { Mac.normalize(it["MACAddress"]) == m }) return
-            val base = linkedMapOf("IF_ACTION" to "Apply", "_InstID" to "-1")
+            // write the MAC the way this router already shows MACs in its own list
+            val shown = list.firstOrNull()?.get("MACAddress")
+            val macText = if (shown != null && shown == shown.lowercase() && shown != shown.uppercase()) mac.lowercase() else mac.uppercase()
+            fun form(extra: Map<String, String>, macV: String = macText): LinkedHashMap<String, String> {
+                val f = linkedMapOf("IF_ACTION" to "Apply", "_InstID" to "-1")
+                extra.forEach { (k, v) -> if (!k.startsWith("_") && k !in setOf("MACAddress", "Name", "Enable", "IF_ACTION")) f[k] = v }
+                f["MACAddress"] = macV; f["Name"] = blockName(name); f["Enable"] = "1"
+                f["_sessionTOKEN"] = sessionToken ?: ""
+                return f
+            }
             // a rule already on this page shows which other values the router wants with a new one
-            list.firstOrNull()?.forEach { (k, v) -> if (!k.startsWith("_") && k !in setOf("MACAddress", "Name", "Enable")) base[k] = v }
-            base["MACAddress"] = mac.uppercase()
-            base["Name"] = blockName(name)
-            base["Enable"] = "1"
-            base["_sessionTOKEN"] = sessionToken ?: ""
-            try { apply(view, tag, base) } catch (e: RouterException) {
-                if (e.reason == FailReason.SESSION_EXPIRED || e.detail?.endsWith("refused") == true) throw e
-                // the router wants more values than these: send every box the router's own page has, with its defaults
-                val more = pageDefaults(view).filterKeys { it !in base && !it.startsWith("_") }
-                if (more.isEmpty()) throw e
-                log.add("block again (page boxes)", true, more.keys.joinToString().take(120))
-                val full = LinkedHashMap(base); full.remove("_sessionTOKEN"); full.putAll(more)
-                full["MACAddress"] = mac.uppercase(); full["Name"] = blockName(name); full["Enable"] = "1"
-                full["_sessionTOKEN"] = sessionToken ?: ""
-                try { apply(view, tag, full) } catch (e2: RouterException) {
-                    if (e2.reason == FailReason.SESSION_EXPIRED) throw e2
-                    throw RouterException(e.reason, "${e.detail ?: e.reason} / ${e2.detail ?: e2.reason}")
+            val copied = list.firstOrNull()?.filterKeys { !it.startsWith("_") } ?: emptyMap()
+            val otherCase = if (macText == mac.uppercase()) mac.lowercase() else mac.uppercase()
+            val tries = ArrayList<String>()
+            tries.add("copied")
+            if (copied.keys.any { it !in setOf("MACAddress", "Name", "Enable") }) tries.add("minimal")
+            if (otherCase != macText) tries.add("case")
+            tries.add("page")
+            val fails = ArrayList<String>()
+            var firstErr: RouterException? = null
+            for (kind in tries) {
+                val (what, f) = when (kind) {
+                    "copied" -> "block" to form(copied)
+                    "minimal" -> "block again (only the MAC, name, on)" to form(emptyMap())
+                    "case" -> "block again (MAC in ${if (otherCase == mac.lowercase()) "small" else "capital"} letters)" to form(emptyMap(), otherCase)
+                    // the router wants more values than these: send every box the router's own page has, with its defaults
+                    else -> "block again (page boxes)" to pageDefaults(view).filterKeys { !it.startsWith("_") }.let { more -> if (more.isEmpty()) LinkedHashMap() else form(copied + more) }
+                }
+                if (f.isEmpty()) continue
+                if (fails.isNotEmpty()) log.add(what, true, f.keys.filter { !it.startsWith("_") }.joinToString().take(120))
+                try { apply(view, tag, f); return } catch (e: RouterException) {
+                    if (e.reason == FailReason.SESSION_EXPIRED) throw e
+                    if (firstErr == null) firstErr = e
+                    // a refused page (SessionTimeout on a live session) won't take another form either
+                    if (e.detail?.endsWith("refused") == true) throw e
+                    (e.detail ?: e.reason.name).let { if (it !in fails) fails.add(it) }
                 }
             }
+            throw RouterException(firstErr?.reason ?: FailReason.HTTP_ERROR, fails.joinToString(" / "))
         }
         try { once() } catch (e: RouterException) {
             if (e.reason == FailReason.SESSION_EXPIRED || e.detail?.endsWith("refused") != true) throw e
@@ -499,9 +516,17 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     }
 
     private suspend fun postOnce(view: String, tag: String, form: Map<String, String>): RouterHttp.Res = PAGE_LOCK.withLock {
-        http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
+        http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v ->
+            val t = ZteLogin.sessionToken(v.body)
+            if (t != null) sessionToken = t else log.add("page key for $view", false, "HTTP ${v.code}, no key on the page${if (ZteLogin.looksLikeLoginPage(v.body)) " (sign-in page)" else ""}")
+        }
         http.postForm("/?_type=menuData&_tag=$tag", form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }, ajax)
     }
+
+    /** The start of the router's answer, so the attempts report shows why it said no (keys and tokens removed). */
+    private fun answerText(body: String): String =
+        Redactor.redactText(body).replace(Regex("<script(?s).*?</script>"), " ").replace(Regex("<[^>]+>"), " ")
+            .replace(Regex("\\s+"), " ").trim().take(160)
 
     /** Not a sure yes: an error, a sign-in page instead of an answer, or no answer at all from the router. */
     private fun refusedAnswer(r: RouterHttp.Res): Boolean {
@@ -514,7 +539,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         var r = postOnce(view, tag, form)
         // Refused: the change may need the token of another page that shows this data, or the router's own page code.
         if (refusedAnswer(r)) {
-            log.add("write $tag", false, "HTTP ${r.code} ${Xml.zteError(r.body) ?: ""}".trim())
+            log.add("write $tag", false, "HTTP ${r.code} ${Xml.zteError(r.body) ?: answerText(r.body)}".trim())
             val others = (listOf(view0) + PageMap.all().filter { it.second == tag }.map { it.first }).filter { it.isNotEmpty() && it != view }.distinct()
             for (v in others) { val r2 = postOnce(v, tag, form); if (!refusedAnswer(r2)) { r = r2; log.add("write $tag (page $v)", true); break } }
         }
@@ -527,8 +552,8 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             if (code != null && code in 200..299 && Xml.zteError(body).let { it == null || it == "SUCC" }) return
         }
         val err = Xml.zteError(r.body)
-        log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: ""}")
-        if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code}")
+        log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: if (!r.ok) " " + answerText(r.body) else ""}")
+        if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code} ${answerText(r.body).take(60)}".trim())
         if (ZteLogin.looksLikeLoginPage(r.body)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
         if (err != null && err != "SUCC" && err.isNotBlank()) {
             if (err.contains("SessionTimeout", true)) {
@@ -811,6 +836,13 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             "statusMgr" to "devmgr_statusmgr_lua.lua", "wanStatus" to "internet_wanstatus_lua.lua"
         )
         for ((v, t) in tags) pages[t] = try { menuData(v, t) } catch (e: Exception) { "ERROR ${e.message}" }
+        // the block page: what the router keeps there and the router's own form for it
+        val mp = runCatching { macFilterPage() }.getOrNull()
+        if (mp != null) {
+            val (v, t) = mp
+            pages[t] = try { menuData(v, t) } catch (e: Exception) { "ERROR ${e.message}" }
+            pages["view_$v.html"] = try { PAGE_LOCK.withLock { http.get("/?_type=menuView&_tag=$v&Menu3Location=0", ajax).body } } catch (e: Exception) { "ERROR ${e.message}" }
+        }
         return pages
     }
 }

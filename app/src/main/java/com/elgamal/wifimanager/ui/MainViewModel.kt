@@ -355,7 +355,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 com.elgamal.wifimanager.router.FailReason.NOT_SUPPORTED -> "راوترك مش بيسمح للتطبيق يقطع النت عن جهاز معيّن."
                 else -> if (e.detail?.endsWith("refused") == true)
                     "الراوتر رفض الأمر حتى بعد ما جرّبت تاني ومن صفحة تانية. لو صفحة الراوتر مفتوحة في كروم أو على جهاز تاني اقفلها، استنى دقيقة وجرّب."
-                else "الراوتر ما نفّذش الأمر، وردّه كان: ${(e.detail ?: e.reason.name).take(80)}. صوّر الرسالة دي وابعتهالي، وتقدر تقفله دلوقتي من صفحة الراوتر من صفحة الجهاز."
+                else "الراوتر ما نفّذش الأمر، وردّه كان: ${(e.detail ?: e.reason.name).take(200)}. صوّر الرسالة دي وابعتهالي، وتقدر تقفله دلوقتي من صفحة الراوتر من صفحة الجهاز."
             })
             throw e
         }
