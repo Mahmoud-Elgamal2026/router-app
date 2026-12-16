@@ -520,8 +520,20 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             val t = ZteLogin.sessionToken(v.body)
             if (t != null) sessionToken = t else log.add("page key for $view", false, "HTTP ${v.code}, no key on the page${if (ZteLogin.looksLikeLoginPage(v.body)) " (sign-in page)" else ""}")
         }
-        http.postForm("/?_type=menuData&_tag=$tag", form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }, ajax)
+        val f = form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }
+        // Sent the way the router's own page sends it (jQuery form text with charset) on a new connection:
+        // this router answered "400 Bad Request, bad syntax" to the app's usual form on a reused connection.
+        val body = f.entries.joinToString("&") { (k, v) -> enc(k) + "=" + enc(v) }
+        runCatching { http.client.connectionPool.evictAll() }
+        val r = http.postRaw("/?_type=menuData&_tag=$tag", body, "application/x-www-form-urlencoded; charset=UTF-8", ajax + ("Connection" to "close"))
+        if (r.code != 400) return@withLock r
+        log.add("write $tag (page style)", false, "HTTP 400, fields: ${f.keys.joinToString()} (${body.length} bytes)")
+        // the app's earlier way, as a second try
+        runCatching { http.client.connectionPool.evictAll() }
+        http.postForm("/?_type=menuData&_tag=$tag", f, ajax + ("Connection" to "close"))
     }
+
+    private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
 
     /** The start of the router's answer, so the attempts report shows why it said no (keys and tokens removed). */
     private fun answerText(body: String): String =
