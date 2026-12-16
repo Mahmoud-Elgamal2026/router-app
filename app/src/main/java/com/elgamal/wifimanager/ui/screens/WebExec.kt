@@ -38,7 +38,7 @@ object WebExec {
         if (System.currentTimeMillis() - failedAt < 180_000) return@withLock null
         val lan = com.elgamal.wifimanager.router.CertPins.isLanHost(runCatching { android.net.Uri.parse(base).host }.getOrNull())
         val run: suspend () -> String? = { postLocked(ctx, base, view, tag, form) }
-        val out = withTimeoutOrNull(35_000) { runCatching { if (lan) com.elgamal.wifimanager.net.LanNet.onWifi(ctx) { run() } else run() }.getOrNull() }
+        val out = withTimeoutOrNull(20_000) { runCatching { if (lan) com.elgamal.wifimanager.net.LanNet.onWifi(ctx) { run() } else run() }.getOrNull() }
         val code = out?.substringBefore('|')?.toIntOrNull()
         if (code == null || code !in 200..299) failedAt = System.currentTimeMillis()
         out
@@ -64,7 +64,7 @@ object WebExec {
                 override fun onPageFinished(view: WebView?, url: String?) { if (url != null && !url.startsWith("about:")) loaded.complete(Unit) }
             }
             wv.loadUrl(base.trimEnd('/') + "/")
-            withTimeoutOrNull(12_000) { loaded.await() } ?: return@withContext null
+            withTimeoutOrNull(9_000) { loaded.await() } ?: return@withContext null
             delay(1500) // let the page's own scripts (and any request hooks) load
             val data = JSONObject(form as Map<*, *>).toString()
             val js = """
@@ -91,7 +91,7 @@ object WebExec {
 """.trimIndent()
             wv.evaluateJavascript(js, null)
             var out: String? = null
-            for (i in 0 until 30) {
+            for (i in 0 until 16) {
                 delay(500)
                 val r = CompletableDeferred<String?>()
                 wv.evaluateJavascript("window.__rw") { v -> r.complete(v) }

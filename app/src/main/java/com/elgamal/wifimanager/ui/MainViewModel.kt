@@ -283,28 +283,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         cutPrefs.edit().putString("log", a.toString()).apply()
     }
 
-    @Volatile private var blockRunning = false
+    /** One Off/On at a time; let go when it ends however it ends, and on its own after 60 seconds. */
+    private val oneSwitch = com.elgamal.wifimanager.core.OneAtATime(60_000)
+    private var lastSwitchLabel = ""
 
     /**
      * Off/On for one device. The user sees right away that the tap landed, the switch can't fire twice at once,
-     * and after 90 seconds at most a message says what happened, even when the router never answers.
+     * and within 45 seconds a message says what happened, even when the router never answers.
      */
     fun setDeviceInternet(mac: String, name: String?, on: Boolean): Job {
         val label = name ?: mac
-        if (blockRunning) {
-            _toggleMsg.value = false to "لسه بخلّص الأمر اللي قبله. استنى ثواني وجرّب تاني."
+        val ticket = oneSwitch.tryStart()
+        if (ticket == null) {
+            val secs = oneSwitch.runningSeconds() ?: 0
+            _toggleMsg.value = false to "لسه شغّال على «$lastSwitchLabel» (بقالي $secs ثانية). النتيجة هتظهر هنا خلال ثواني، وبعدها اضغط تاني."
             return viewModelScope.launch {}
         }
-        blockRunning = true
+        lastSwitchLabel = label
         _toggleMsg.value = true to (if (on) "برجّع النت لـ $label... ثواني وأتأكد من الراوتر." else "بقفل النت عن $label... ثواني وأتأكد من الراوتر.")
-        return setDeviceInternetRun(mac, label, name, on).also { it.invokeOnCompletion { blockRunning = false } }
+        return try {
+            setDeviceInternetRun(mac, label, name, on).also { it.invokeOnCompletion { oneSwitch.done(ticket) } }
+        } catch (t: Throwable) { oneSwitch.done(ticket); throw t }
     }
 
     private fun setDeviceInternetRun(mac: String, label: String, name: String?, on: Boolean) = routerRun { st ->
-        val finished = kotlinx.coroutines.withTimeoutOrNull(90_000) { setDeviceInternetSteps(mac, label, name, on); true }
+        val finished = kotlinx.coroutines.withTimeoutOrNull(45_000) { setDeviceInternetSteps(mac, label, name, on); true }
         if (finished == null) {
             addCutLog(label, on, false)
-            _toggleMsg.value = false to "الراوتر ما ردّش خلال دقيقة ونص، فمش متأكد إن الأمر اتنفّذ. جرّب تاني، ولو اتكرر افتح شاشة الراوتر ← «سجل المحاولات» ← «انسخ التقرير» وابعتهولي."
+            _toggleMsg.value = false to "الراوتر ما ردّش خلال 45 ثانية، فمش متأكد إن الأمر اتنفّذ. جرّب تاني، ولو اتكرر افتح شاشة الراوتر ← «سجل المحاولات» ← «انسخ التقرير» وابعتهولي."
         }
         st
     }

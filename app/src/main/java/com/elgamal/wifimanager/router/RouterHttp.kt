@@ -38,6 +38,8 @@ class RouterHttp(baseUrl: String, private val log: AttemptLog) {
         .cookieJar(jar)
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        // a whole request never takes longer than this, so a stopped command never waits on a hung answer
+        .callTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
         .apply {
             // A router that only answers on https with its own certificate: accept that one certificate, and only once

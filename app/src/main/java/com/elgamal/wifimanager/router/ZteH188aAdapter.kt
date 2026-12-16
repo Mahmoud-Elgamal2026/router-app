@@ -541,9 +541,19 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             .replace(Regex("\\s+"), " ").trim().take(160)
 
     /** Not a sure yes: an error, a sign-in page instead of an answer, or no answer at all from the router. */
-    private fun refusedAnswer(r: RouterHttp.Res): Boolean {
-        val e = Xml.zteError(r.body)
-        return !r.ok || ZteLogin.looksLikeLoginPage(r.body) || e == null || (e != "SUCC" && e.isNotBlank())
+    private fun refusedAnswer(r: RouterHttp.Res): Boolean = !r.ok || ZteLogin.looksLikeLoginPage(r.body) || !routerSaidOk(r.body)
+
+    /** The router's own "done": <IF_ERRORSTR>SUCC, or an empty error with <IF_ERRORID>0.
+     *  (Xml.zteError gives null for SUCC, so it can't tell a yes from no answer; 1.1.35-1.1.37 sent a done change again.) */
+    private fun routerSaidOk(body: String): Boolean {
+        val s = Regex("<IF_ERRORSTR>\\s*([^<]*?)\\s*</IF_ERRORSTR>").find(body)?.groupValues?.get(1)
+        val id = Regex("<IF_ERRORID>\\s*([^<]*?)\\s*</IF_ERRORID>").find(body)?.groupValues?.get(1)
+        return s.equals("SUCC", true) || (s.isNullOrEmpty() && id == "0")
+    }
+
+    /** For tests against a stand-in router: signed in, with the block page already known. */
+    internal fun testSignedIn(view: String, tag: String, token: String) {
+        loggedIn = true; sessionToken = token; macPage = view to tag; blockSupportState = true
     }
 
     private suspend fun apply(view0: String, tag: String, form: Map<String, String>) {
@@ -559,9 +569,9 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             val ans = runCatching { web(http.base, view, tag, form) }.getOrNull()
             val code = ans?.substringBefore('|')?.toIntOrNull()
             val body = ans?.substringAfter('|', "") ?: ""
-            log.add("write $tag (router page)", code != null && code in 200..299 && Xml.zteError(body).let { it == null || it == "SUCC" },
-                if (ans == null) "page didn't run" else "HTTP $code ${Xml.zteError(body) ?: ""}".trim())
-            if (code != null && code in 200..299 && Xml.zteError(body).let { it == null || it == "SUCC" }) return
+            val pageOk = code != null && code in 200..299 && routerSaidOk(body)
+            log.add("write $tag (router page)", pageOk, if (ans == null) "page didn't run" else "HTTP $code ${Xml.zteError(body) ?: answerText(body)}".trim())
+            if (pageOk) return
         }
         val err = Xml.zteError(r.body)
         log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: if (!r.ok) " " + answerText(r.body) else ""}")
