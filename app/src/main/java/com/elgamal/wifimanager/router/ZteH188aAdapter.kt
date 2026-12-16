@@ -26,6 +26,9 @@ private val TUNE_WANTED = Regex("(?i)wlan|wifi|wps|bandsteer|upnp|remote|wanmgr|
 /** The provider's own remote management (TR-069 / CWMP / ACS) is never read for changes or written. */
 private val NEVER_TOUCH = Regex("(?i)tr069|tr-069|cwmp|acs")
 
+/** Pages «كل إعدادات الراوتر» never lists: restart, reset, firmware upgrade and backup files. */
+private val NEVER_SHOW = Regex("(?i)restart|restore|reboot|factory|upgrade|firmware|backup|cfgfile|reset")
+
 /** View page names used by this family of ZTE routers; the app opens each and reads which data pages it uses. */
 private val KNOWN_VIEWS = listOf(
     "homePage", "localNetStatus", "statusMgr", "accountMgr", "wlanBasic", "wlanAdvanced", "wlanSecurity", "wlanSsid",
@@ -69,7 +72,9 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
      */
     var alternate = false
 
-    private val ajax get() = mapOf("X-Requested-With" to "XMLHttpRequest", "Origin" to http.base.trimEnd('/'))
+    // the same headers the router's own page sends; some firmware refuses a change without the Referer
+    private val ajax get() = mapOf("X-Requested-With" to "XMLHttpRequest", "Origin" to http.base.trimEnd('/'),
+        "Referer" to http.base.trimEnd('/') + "/", "Accept" to "application/xml, text/xml, */*; q=0.01")
 
     override suspend fun login(username: String, password: String) {
         val started = epoch
@@ -493,11 +498,29 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         catch (e: RouterException) { if (e.reason == FailReason.SESSION_EXPIRED) throw e; emptySet() }
     }
 
+    private suspend fun postOnce(view: String, tag: String, form: Map<String, String>): RouterHttp.Res = PAGE_LOCK.withLock {
+        http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
+        http.postForm("/?_type=menuData&_tag=$tag", form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }, ajax)
+    }
+
+    private fun refusedAnswer(r: RouterHttp.Res): Boolean { val e = Xml.zteError(r.body); return !r.ok || (e != null && e != "SUCC" && e.isNotBlank()) }
+
     private suspend fun apply(view0: String, tag: String, form: Map<String, String>) {
         val view = PageMap.viewFor(tag) ?: view0
-        val r = PAGE_LOCK.withLock {
-            http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v -> ZteLogin.sessionToken(v.body)?.let { sessionToken = it } }
-            http.postForm("/?_type=menuData&_tag=$tag", form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }, ajax)
+        var r = postOnce(view, tag, form)
+        // Refused: the change may need the token of another page that shows this data, or the router's own page code.
+        if (refusedAnswer(r)) {
+            log.add("write $tag", false, "HTTP ${r.code} ${Xml.zteError(r.body) ?: ""}".trim())
+            val others = (listOf(view0) + PageMap.all().filter { it.second == tag }.map { it.first }).filter { it.isNotEmpty() && it != view }.distinct()
+            for (v in others) { val r2 = postOnce(v, tag, form); if (!refusedAnswer(r2)) { r = r2; log.add("write $tag (page $v)", true); break } }
+        }
+        if (refusedAnswer(r)) WebPoster.impl?.let { web ->
+            val ans = runCatching { web(http.base, view, tag, form) }.getOrNull()
+            val code = ans?.substringBefore('|')?.toIntOrNull()
+            val body = ans?.substringAfter('|', "") ?: ""
+            log.add("write $tag (router page)", code != null && code in 200..299 && Xml.zteError(body).let { it == null || it == "SUCC" },
+                if (ans == null) "page didn't run" else "HTTP $code ${Xml.zteError(body) ?: ""}".trim())
+            if (code != null && code in 200..299 && Xml.zteError(body).let { it == null || it == "SUCC" }) return
         }
         val err = Xml.zteError(r.body)
         log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: ""}")
@@ -529,6 +552,57 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             if (objs.isNotEmpty()) out.add(TunePage(view, tag, objs))
         }
         if (out.isEmpty() && failed > 0 && !runCatching { confirmLua() }.getOrDefault(false)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
+        return out
+    }
+
+    // ---- every page of the router, for «كل إعدادات الراوتر» (reading only; a change happens only on the user's tap) ----
+    private val formCache = HashMap<String, Map<String, FormBox>>()
+
+    override suspend fun allSettings(): List<SettingsPage> {
+        requireLogin()
+        runCatching { discoverPages() }.onFailure { if (it is RouterException && it.reason == FailReason.SESSION_EXPIRED) throw it }
+        val out = ArrayList<SettingsPage>()
+        var failed = 0
+        for ((view, tag) in PageMap.all().filter { (v, t) -> v.isNotEmpty() && !NEVER_TOUCH.containsMatchIn(t) && !NEVER_SHOW.containsMatchIn(t) }.distinctBy { it.second }) {
+            val p = readSettingsPage(view, tag)
+            if (p == null) { failed++; continue }
+            if (p.objects.values.any { it.isNotEmpty() }) out.add(p)
+        }
+        if (out.isEmpty() && failed > 0 && !runCatching { confirmLua() }.getOrDefault(false)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
+        log.add("all settings", true, "${out.size} pages")
+        return out
+    }
+
+    override suspend fun readSettingsPage(view: String, tag: String): SettingsPage? {
+        val body = readQuiet(view, tag) ?: return null
+        val objs = Xml.parseZteObjects(body)
+        return SettingsPage(view, tag, objs, formCache.getOrPut(view) { pageForm(view) })
+    }
+
+    /** The boxes on the router's own page for [view]: kind, and for a list the values and names the router offers. */
+    private suspend fun pageForm(view: String): Map<String, FormBox> {
+        val body = runCatching { PAGE_LOCK.withLock { http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax) } }.getOrNull()?.takeIf { it.ok }?.body ?: return emptyMap()
+        val out = LinkedHashMap<String, FormBox>()
+        for (mt in Regex("(?is)<(input|select|textarea)\\b([^>]*)>").findAll(body)) {
+            val attrs = mt.groupValues[2]
+            fun attr(n: String) = Regex("(?i)\\b$n\\s*=\\s*[\"']([^\"']*)[\"']").find(attrs)?.groupValues?.get(1)
+            val el = mt.groupValues[1].lowercase()
+            val type = if (el == "input") attr("type")?.lowercase() ?: "text" else el
+            if (type in setOf("button", "submit", "reset", "file", "image", "hidden")) continue
+            val raw = attr("name") ?: attr("id") ?: continue
+            val key = raw.removePrefix("Frm_").removePrefix("frm_")
+            if (!Regex("[A-Za-z][A-Za-z0-9]{1,40}").matches(key) || key.startsWith("Btn", true)) continue
+            val opts = if (el == "select") {
+                val rest = body.substring(mt.range.last + 1).substringBefore("</select>")
+                Regex("(?is)<option([^>]*)>(.*?)</option>").findAll(rest).mapNotNull { o ->
+                    val v = Regex("(?i)\\bvalue\\s*=\\s*[\"']([^\"']*)[\"']").find(o.groupValues[1])?.groupValues?.get(1) ?: return@mapNotNull null
+                    v to o.groupValues[2].replace(Regex("<[^>]+>"), "").replace("&nbsp;", " ").trim().ifEmpty { v }
+                }.distinctBy { it.first }.toList()
+            } else if (type == "radio") {
+                (out[key]?.options ?: emptyList()) + listOfNotNull(attr("value")?.let { it to it })
+            } else emptyList()
+            out[key] = FormBox(if (type == "password" || passwordLike(key)) "password" else type, opts.distinctBy { it.first })
+        }
         return out
     }
 

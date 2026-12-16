@@ -282,20 +282,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val label = name ?: mac
         _toggleMsg.value = null
         try {
-            val a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            var a = wa.routers.ensureLoggedIn() ?: throw com.elgamal.wifimanager.router.RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
             val m = com.elgamal.wifimanager.core.Mac.normalize(mac) ?: mac
-            a.setBlocked(m, name, !on)
-            // Read the router's list back a few times: some routers apply the filter a few seconds later.
             var now: Set<String>? = null
             var worked = false
-            for (wait in longArrayOf(800, 2000, 4000)) {
-                delay(wait)
-                val read = runCatching { a.blockedMacs() }.getOrNull()
-                    ?: runCatching { wa.routers.ensureLoggedIn()?.blockedMacs() }.getOrNull()
-                if (read != null) {
-                    now = read
-                    if ((m in read) == !on) { worked = true; break }
+            // Up to two rounds: if the router turns the command down, or the device still isn't on its list afterwards,
+            // sign in again from scratch and send it once more before telling the user anything.
+            for (round in 0..1) {
+                try {
+                    a.setBlocked(m, name, !on)
+                } catch (e: com.elgamal.wifimanager.router.RouterException) {
+                    val again = round == 0 && (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED || e.detail?.endsWith("refused") == true)
+                    if (!again) throw e
+                    a = wa.routers.freshSession() ?: throw e
+                    continue
                 }
+                // Read the router's list back a few times: some routers apply the filter a few seconds later.
+                for (wait in longArrayOf(800, 2000, 4000)) {
+                    delay(wait)
+                    val read = runCatching { a.blockedMacs() }.getOrNull()
+                        ?: runCatching { wa.routers.ensureLoggedIn()?.blockedMacs() }.getOrNull()
+                    if (read != null) {
+                        now = read
+                        if ((m in read) == !on) { worked = true; break }
+                    }
+                }
+                if (worked || now == null || round == 1) break
+                a = wa.routers.freshSession() ?: break
             }
             _blocked.value = now ?: (if (on) _blocked.value - m else _blocked.value + m)
             addCutLog(label, on, worked || now == null)
@@ -304,7 +317,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                else "بعت للراوتر يقطع النت عن $label، بس مقدرتش أقرا قايمة الراوتر عشان أتأكد. شوف الجهاز نفسه."
                 !worked -> "الراوتر قبل الأمر بس الجهاز لسه مش ظاهر في قايمة المحظورين. جرّب تاني بعد دقيقة."
                 on -> "اتأكدت: رجعت النت لـ $label."
-                else -> "اتأكدت: فصلت النت عن $label. تقدر ترجّعه من نفس المفتاح."
+                else -> "اتأكدت: فصلت النت عن $label. ممكن يفضل ظاهر متوصّل بالواي فاي، بس من غير نت. ترجّعه من نفس المفتاح."
             }
         } catch (e: com.elgamal.wifimanager.router.RouterException) {
             addCutLog(label, on, false)
@@ -330,6 +343,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 try { a.devices() } catch (e2: Exception) { return@launch }
             } else return@launch
         }
+        runCatching { com.elgamal.wifimanager.data.UsageToday.record(getApplication<Application>(), devs) }
         val now = System.currentTimeMillis()
         val rates = HashMap<String, Double>()
         var any = false
@@ -403,14 +417,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var keepAliveJob: kotlinx.coroutines.Job? = null
 
-    /** While the router screen is open and signed in, keep the router from closing the session; reopen it quietly if it did. */
+    /**
+     * Stays signed in to the router for as long as the app is open, until the user taps «تسجيل خروج»: a light read every
+     * 30 seconds keeps the session open, and if the router closed it anyway, the app signs in again by itself.
+     */
     fun startRouterKeepAlive() {
         if (keepAliveJob?.isActive == true) return
         keepAliveJob = viewModelScope.launch {
             while (true) {
-                delay(45_000)
-                if (wa.routers.signedOut) break
-                if (!_router.value.loggedIn) continue
+                delay(30_000)
+                if (wa.routers.signedOut || wa.routers.active() == null) continue
+                if (com.elgamal.wifimanager.net.LanNet.surelyNoWifi(getApplication<Application>())) continue
+                if (!_router.value.loggedIn) {
+                    // signed in before and never signed out: come back in by itself
+                    if (runCatching { wa.routers.ensureLoggedIn() }.getOrNull() != null && !wa.routers.signedOut) refreshRouter()
+                    continue
+                }
                 val ok = runCatching { wa.routers.keepAlive() }.getOrDefault(true)
                 if (!ok && !wa.routers.signedOut) _router.value = _router.value.copy(loggedIn = false)
             }
@@ -418,6 +440,88 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun routerLoggedOut() { routerGen++; _router.value = RouterState(rev = _router.value.rev + 1); _tune.value = TuneState(backupTime = tuneBackup().first) }
+
+    // ---------- every router setting («كل إعدادات الراوتر») ----------
+    data class AllSettingsState(
+        val busy: Boolean = false,
+        val loaded: Boolean = false,
+        val pages: List<com.elgamal.wifimanager.router.SettingsPage> = emptyList(),
+        val tune: List<com.elgamal.wifimanager.router.TuneItem> = emptyList(),
+        val error: String? = null,
+        /** true = the router now holds the new value (read back), false = it didn't change */
+        val msg: Pair<Boolean, String>? = null,
+        val writing: String? = null
+    )
+    private val _all = MutableStateFlow(AllSettingsState())
+    val allSettings: StateFlow<AllSettingsState> = _all.asStateFlow()
+
+    /** Reads every page of the router. Only reads: nothing on the router changes here. */
+    fun loadAllSettings() = viewModelScope.launch {
+        if (_all.value.busy) return@launch
+        _all.value = _all.value.copy(busy = true, error = null, msg = null)
+        try {
+            var a = wa.routers.ensureLoggedIn() ?: throw RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            val pages = try { a.allSettings() } catch (e: RouterException) {
+                if (e.reason != com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED) throw e
+                a = wa.routers.freshSession() ?: throw e
+                a.allSettings()
+            }
+            val tune = runCatching { tuneItems(a) }.getOrDefault(emptyList())
+            _all.value = AllSettingsState(loaded = true, pages = pages, tune = tune)
+        } catch (e: RouterException) {
+            _all.value = _all.value.copy(busy = false, error = when (e.reason) {
+                com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED -> "الجلسة مع الراوتر خلصت ومقدرتش أدخل تاني لوحدي. ادخل للراوتر من شاشة الراوتر وارجع هنا."
+                com.elgamal.wifimanager.router.FailReason.NOT_SUPPORTED -> "الراوتر ده مش بيدّي التطبيق صفحاته كلها."
+                else -> "مقدرتش أقرا صفحات الراوتر: ${(e.detail ?: e.reason.name).take(80)}"
+            })
+        } catch (e: Exception) {
+            _all.value = _all.value.copy(busy = false, error = "مقدرتش أقرا صفحات الراوتر: ${(e.message ?: "").take(80)}")
+        }
+    }
+
+    /**
+     * One value the user picked on «كل إعدادات الراوتر». The old value is saved first (for «رجّع زي ما كان»), then the
+     * page is read back from the router: the app only says it's done when the router really holds the new value.
+     */
+    fun writeSetting(page: com.elgamal.wifimanager.router.SettingsPage, obj: String, instId: String?, name: String, old: String, value: String, title: String) = viewModelScope.launch {
+        if (_all.value.writing != null) return@launch
+        _all.value = _all.value.copy(writing = "$obj/$instId/$name", msg = null)
+        val field = com.elgamal.wifimanager.router.TuneField(page.view, page.tag, obj, instId, name, old)
+        fun holds(p: com.elgamal.wifimanager.router.SettingsPage?) = p?.objects?.get(obj)?.firstOrNull { instId == null || it["_InstID"] == instId }?.get(name) == value
+        var ok = false
+        var why: String? = null
+        var fresh: com.elgamal.wifimanager.router.SettingsPage? = null
+        try {
+            val backup = tuneBackup().second
+            if (backup.none { it.sameSpot(field) }) saveTuneBackup(backup + field)
+            var a = wa.routers.ensureLoggedIn() ?: throw RouterException(com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED)
+            for (round in 0..1) {
+                try { a.writeFields(listOf(field to value)) } catch (e: RouterException) {
+                    if (round == 0 && (e.reason == com.elgamal.wifimanager.router.FailReason.SESSION_EXPIRED || e.detail?.endsWith("refused") == true)) {
+                        a = wa.routers.freshSession() ?: throw e; continue
+                    }
+                    why = e.detail ?: e.reason.name
+                }
+                for (wait in longArrayOf(1200, 2500)) {
+                    delay(wait)
+                    fresh = runCatching { a.readSettingsPage(page.view, page.tag) }.getOrNull() ?: fresh
+                    if (holds(fresh)) { ok = true; break }
+                }
+                if (ok || round == 1) break
+                a = wa.routers.freshSession() ?: break
+            }
+        } catch (e: RouterException) {
+            why = e.detail ?: e.reason.name
+        } catch (e: Exception) { why = e.message }
+        _all.value = _all.value.copy(
+            writing = null,
+            pages = fresh?.let { f -> _all.value.pages.map { if (it.view == f.view && it.tag == f.tag) f else it } } ?: _all.value.pages,
+            msg = ok to if (ok) "اتنفّذ واتأكدت من الراوتر: $title بقت $value."
+                else "الراوتر ما غيّرش $title، لسه زي ما كانت." + (why?.let { " ردّه: ${it.take(60)}" } ?: "")
+        )
+    }
+
+    fun clearAllSettingsMsg() { _all.value = _all.value.copy(msg = null) }
 
     // ---------- best settings ----------
     private val _tune = MutableStateFlow(TuneState())
@@ -544,5 +648,5 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    init { _tune.value = TuneState(backupTime = tuneBackup().first) }
+    init { _tune.value = TuneState(backupTime = tuneBackup().first); startRouterKeepAlive() }
 }

@@ -811,7 +811,7 @@ private fun RestoreDialog(vm: MainViewModel, p: RouterProfile, go: (String) -> U
 // ---------- best settings ----------
 
 @Composable
-private fun tuneTitle(i: TuneItem): String {
+internal fun tuneTitle(i: TuneItem): String {
     val base = when (i.key) {
         TuneKey.CHANNEL_24 -> t("قناة ٢.٤ جيجا", "2.4 GHz channel")
         TuneKey.CHANNEL_5 -> t("قناة ٥ جيجا", "5 GHz channel")
@@ -833,7 +833,7 @@ private fun tuneTitle(i: TuneItem): String {
 }
 
 @Composable
-private fun tuneValue(k: TuneKey, v: String?): String {
+internal fun tuneValue(k: TuneKey, v: String?): String {
     if (v == null) return "?"
     return when (k) {
         TuneKey.CHANNEL_24, TuneKey.CHANNEL_5 -> if (v == "0") t("تلقائي", "auto") else v
@@ -849,7 +849,7 @@ private fun tuneValue(k: TuneKey, v: String?): String {
 }
 
 @Composable
-private fun tuneReason(i: TuneItem): String = when (i.key) {
+internal fun tuneReason(i: TuneItem): String = when (i.key) {
     TuneKey.CHANNEL_24, TuneKey.CHANNEL_5 -> if (i.status == TuneStatus.CHANGE)
         t("الشبكات اللي حواليك زحمة على القناة الحالية (${i.label ?: "?"}٪)، والمقترحة فاضية أكتر.", "Neighbours crowd the current channel (${i.label ?: "?"}%); the suggested one is clearer.")
         else t("القناة كويسة بالنسبة للشبكات اللي حواليك.", "The channel is fine compared with networks nearby.")
@@ -911,6 +911,11 @@ private fun TuneCard(vm: MainViewModel, go: (String) -> Unit) {
     var confirmRestore by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<TuneItem?>(null) }
     var setTo by remember { mutableStateOf<Pair<TuneItem, Pair<String, String>>?>(null) } // item, (value, label)
+    AppCard(onClick = { go("allsettings") }) {
+        Text(t("كل إعدادات الراوتر", "Every router setting"), fontWeight = FontWeight.SemiBold)
+        Text(t("كل صفحة في الراوتر وكل قيمة فيها، تشوفها وتغيّرها من هنا، وجنب كل واحدة اقتراح من الاختيارات اللي الراوتر نفسه بيدّيها.",
+            "Every router page and value, to view and change here, with a suggestion from the router's own choices next to each."), style = MaterialTheme.typography.bodySmall)
+    }
     SectionTitle(t("ظبط أحسن إعدادات", "Best settings"))
     AppCard {
         if (!st.scanned) {

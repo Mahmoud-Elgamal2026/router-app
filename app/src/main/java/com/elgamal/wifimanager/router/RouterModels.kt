@@ -95,6 +95,10 @@ interface RouterAdapter {
     suspend fun dumpPages(): Map<String, String> = emptyMap()
     /** Finds this router's own settings pages by itself, through the signed-in session. Returns how many new pages it found. */
     suspend fun discoverPages(): Int = 0
+    /** Every page of the router's own settings and status that this account can read, with the boxes the page offers. */
+    suspend fun allSettings(): List<SettingsPage> = unsupported()
+    /** Reads one page again (after a change). */
+    suspend fun readSettingsPage(view: String, tag: String): SettingsPage? = null
     /** null = not known yet; false = this router has no page the app can use to cut a device off. */
     val blockSupport: Boolean? get() = Capability.BLOCK in capabilities
 }
@@ -123,3 +127,10 @@ object Redactor {
         return out
     }
 }
+
+
+/** One box on the router's own page: its kind and, for a list, the values the router itself offers (value, label). */
+data class FormBox(val type: String, val options: List<Pair<String, String>> = emptyList())
+
+/** A router page as the app shows it in «كل إعدادات الراوتر». [boxes] are the values the router's page lets you change. */
+data class SettingsPage(val view: String, val tag: String, val objects: Map<String, List<Map<String, String>>>, val boxes: Map<String, FormBox>)

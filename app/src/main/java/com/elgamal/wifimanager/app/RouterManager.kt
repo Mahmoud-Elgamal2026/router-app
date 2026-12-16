@@ -210,6 +210,14 @@ class RouterManager(private val context: Context, private val store: Store) {
     /** What the last quiet sign-in through the router page ran into, for the sign-in card to explain. */
     @Volatile var lastQuietOutcome: com.elgamal.wifimanager.ui.screens.WebLogin.Outcome? = null
 
+    /** Drops the session the app holds and signs in again from scratch, for a command the router kept turning down. */
+    suspend fun freshSession(): RouterAdapter? {
+        if (signedOut) return null
+        (current() as? ZteH188aAdapter)?.loggedIn = false
+        quietFailedAt = 0L
+        return ensureLoggedIn()
+    }
+
     /** The sign-in card's own try when it opens: same as a quiet re-login, but never skipped because of an earlier failure. */
     suspend fun signInWithSaved(): RouterAdapter? { quietFailedAt = 0L; return ensureLoggedIn() }
 

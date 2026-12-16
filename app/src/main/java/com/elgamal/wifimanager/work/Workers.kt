@@ -102,7 +102,7 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val seen = LinkedHashMap<String, Seen>()
         app.routers.withBackgroundSession { a ->
             if (Capability.DEVICES in a.capabilities) try {
-                a.devices().filter { it.active }.forEach { d -> seen[d.mac] = Seen(d.mac, d.ip, d.mac, d.name, app.oui.vendorFor(d.mac)) }
+                a.devices().also { com.elgamal.wifimanager.data.UsageToday.record(app, it) }.filter { it.active }.forEach { d -> seen[d.mac] = Seen(d.mac, d.ip, d.mac, d.name, app.oui.vendorFor(d.mac)) }
             } catch (_: Exception) {}
         }
         app.scanner.scan(link, {}, quick = true).filterNot { it.isSelf }.forEach { d ->

@@ -153,8 +153,8 @@ fun DevicesScreen(vm: MainViewModel, go: (String) -> Unit) {
         // Who used the most data, when the router reports a counter per device.
         val top = router.devices.mapNotNull { rd -> val b = (rd.rxBytes ?: 0L) + (rd.txBytes ?: 0L); if (b > 0) rd to b else null }
             .sortedByDescending { it.second }.take(3)
-        if (top.isNotEmpty()) AppCard {
-            Text(t("أكتر أجهزة بتستهلك نت", "Top data users"), fontWeight = FontWeight.SemiBold)
+        if (top.isNotEmpty() || router.loggedIn) AppCard(onClick = { go("usage") }) {
+            Text(t("استهلاك كل جهاز النهارده ←", "Each device's use today →"), fontWeight = FontWeight.SemiBold)
             top.forEachIndexed { i, (rd, b) -> InfoRow("${i + 1}. " + nameOf(rd.mac, rd.name ?: rd.ip), formatBytes(b)) }
             Text(t("حسب عدّاد الراوتر لكل جهاز (بيتصفّر لما الجهاز يفصل أو الراوتر يعمل ريستارت).", "From the router's counter per device (it resets when the device reconnects or the router restarts)."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

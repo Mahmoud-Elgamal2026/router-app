@@ -25,6 +25,7 @@ class WifiApp : Application() {
         scanner = DeviceScanner(this, oui)
         routers = RouterManager(this, store)
         Notifier.createChannels(this)
+        com.elgamal.wifimanager.ui.screens.WebExec.install(this)
         Scheduler.apply(this, store.settings.value)
     }
 
