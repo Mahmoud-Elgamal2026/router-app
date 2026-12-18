@@ -73,7 +73,8 @@ object ZteLogin {
      */
     fun sessionToken(body: String): String? {
         Regex("<_sessionTOKEN>([^<]+)</_sessionTOKEN>").find(body)?.groupValues?.get(1)?.let { return it }
-        val raw = Regex("_sessionTmpToken\\s*=\\s*\"([^\"]*)\"").find(body)?.groupValues?.get(1) ?: return null
+        // a page can set it more than once; the last one is the one the router expects
+        val raw = Regex("_sessionTmpToken\\s*=\\s*\"([^\"]*)\"").findAll(body).lastOrNull()?.groupValues?.get(1) ?: return null
         val out = StringBuilder()
         var i = 0
         while (i < raw.length) {

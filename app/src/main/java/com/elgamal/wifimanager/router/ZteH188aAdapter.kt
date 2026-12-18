@@ -4,6 +4,7 @@ import com.elgamal.wifimanager.core.Hashing
 import com.elgamal.wifimanager.core.Mac
 import com.elgamal.wifimanager.core.Xml
 import com.elgamal.wifimanager.core.ZteLogin
+import com.elgamal.wifimanager.core.ZteSign
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,6 +20,10 @@ import kotlinx.coroutines.sync.withLock
  * page inside the app so the user sees exactly what changes. The native write below is experimental.
  */
 private val MAC_KEYS = listOf("MACAddress", "MacAddr", "MACAddr", "MAC", "Mac")
+/** Where a MAC filter rule keeps the device address: older pages use MACAddress, newer ("v3") ones SrcMacAddr. */
+private val RULE_MAC_KEYS = listOf("MACAddress", "SrcMacAddr", "SrcMACAddress", "MacAddr", "MACAddr")
+private fun ruleMac(e: Map<String, String>): String? = RULE_MAC_KEYS.firstNotNullOfOrNull { e[it]?.takeIf { v -> v.isNotBlank() } }
+private fun ruleMacKey(e: Map<String, String>): String? = RULE_MAC_KEYS.firstOrNull { e.containsKey(it) }
 
 /** Kinds of settings pages the optimizer reads. */
 private val TUNE_WANTED = Regex("(?i)wlan|wifi|wps|bandsteer|upnp|remote|wanmgr|acl|svcctrl|dns|dhcp|lan_|firewall|security|channel")
@@ -47,6 +52,9 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     override val log = AttemptLog()
     val http = RouterHttp(address, log)
     private var sessionToken: String? = null
+    /** The router's public key for the Check header (newer firmware refuses unsigned changes with HTTP 400). */
+    @Volatile private var signKey: String? = null
+    @Volatile private var signKeyLooked = false
     private var mode: Mode = Mode.UNKNOWN
     override var loggedIn = false
     /** Goes up on sign-out; a sign-in check that started before it can't mark us signed in afterwards. */
@@ -153,7 +161,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         }
         mode = Mode.LUA
         // Like the browser: load the main page after login, then make sure a settings page really opens.
-        http.get("/")
+        http.get("/").body.let { b -> ZteSign.findKey(b)?.let { signKey = it } }
         if (!confirmLua()) {
             if (reply is ZteLogin.Reply.Ok) throw RouterException(FailReason.LOGIN_NOT_CONFIRMED, "router accepted the login but pages did not open")
             throw RouterException(FailReason.UNKNOWN_FIRMWARE, "unknown login reply")
@@ -214,7 +222,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         val started = epoch
         log.clear()
         if (!http.importWebViewCookies()) return false
-        http.get("/")
+        http.get("/").body.let { b -> ZteSign.findKey(b)?.let { signKey = it } }
         var ok = confirmLua()
         if (!ok) {
             val tpl = http.get("/template.gch")
@@ -397,6 +405,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             try {
                 blockOn(view, tag, m, mac, name, blocked)
                 if (macPage != view to tag) { macPage = view to tag; log.add("block page", true, "switched to $tag") }
+                if (blocked) filterSwitchOn(view)
                 return
             } catch (e: RouterException) {
                 if (e.reason == FailReason.SESSION_EXPIRED) throw e
@@ -409,24 +418,29 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
 
     /** One try on one page, and one more after a short wait when the router answers SessionTimeout to a live session. */
     private suspend fun blockOn(view: String, tag: String, m: String?, mac: String, name: String?, blocked: Boolean) {
-        suspend fun entries() = readQuiet(view, tag)?.let { b -> Xml.parseZteObjects(b).values.flatten().filter { it["MACAddress"] != null } } ?: emptyList()
+        suspend fun entries() = readQuiet(view, tag)?.let { b -> Xml.parseZteObjects(b).values.flatten().filter { ruleMacKey(it) != null } } ?: emptyList()
         suspend fun once() {
             if (!blocked) {
-                val mine = entries().filter { Mac.normalize(it["MACAddress"]) == m }
+                val mine = entries().filter { Mac.normalize(ruleMac(it)) == m }
                 if (mine.isEmpty()) { log.add("unblock", true, "not in the block list"); return }
                 for (e in mine) apply(view, tag, linkedMapOf(
                     "IF_ACTION" to "Delete", "_InstID" to (e["_InstID"] ?: continue), "_sessionTOKEN" to (sessionToken ?: "")))
                 return
             }
             val list = entries()
-            if (list.any { Mac.normalize(it["MACAddress"]) == m }) return
+            if (list.any { Mac.normalize(ruleMac(it)) == m }) return
             // write the MAC the way this router already shows MACs in its own list
-            val shown = list.firstOrNull()?.get("MACAddress")
+            val shown = list.firstNotNullOfOrNull { ruleMac(it) }
+            // the box this router's rules keep the address in (SrcMacAddr on newer pages)
+            val macKey = list.firstNotNullOfOrNull { ruleMacKey(it) } ?: pageMacKey(view) ?: "MACAddress"
             val macText = if (shown != null && shown == shown.lowercase() && shown != shown.uppercase()) mac.lowercase() else mac.uppercase()
             fun form(extra: Map<String, String>, macV: String = macText): LinkedHashMap<String, String> {
                 val f = linkedMapOf("IF_ACTION" to "Apply", "_InstID" to "-1")
-                extra.forEach { (k, v) -> if (!k.startsWith("_") && k !in setOf("MACAddress", "Name", "Enable", "IF_ACTION")) f[k] = v }
-                f["MACAddress"] = macV; f["Name"] = blockName(name); f["Enable"] = "1"
+                extra.forEach { (k, v) -> if (!k.startsWith("_") && k !in RULE_MAC_KEYS && k !in setOf("Name", "Enable", "IF_ACTION")) f[k] = v }
+                f[macKey] = macV; f["Name"] = blockName(name)
+                // newer (SrcMacAddr) rules have no Enable box and want these with a new rule
+                if (macKey.startsWith("Src")) { f.putIfAbsent("DstMacAddr", ""); f.putIfAbsent("Protocol", "ALL"); f.putIfAbsent("Type", "Route") }
+                if (!macKey.startsWith("Src") || list.any { it.containsKey("Enable") }) f["Enable"] = "1"
                 f["_sessionTOKEN"] = sessionToken ?: ""
                 return f
             }
@@ -435,7 +449,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             val otherCase = if (macText == mac.uppercase()) mac.lowercase() else mac.uppercase()
             val tries = ArrayList<String>()
             tries.add("copied")
-            if (copied.keys.any { it !in setOf("MACAddress", "Name", "Enable") }) tries.add("minimal")
+            if (copied.keys.any { it !in RULE_MAC_KEYS && it !in setOf("Name", "Enable") }) tries.add("minimal")
             if (otherCase != macText) tries.add("case")
             tries.add("page")
             val fails = ArrayList<String>()
@@ -467,9 +481,46 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         }
     }
 
+    /**
+     * Newer pages keep one switch for the whole MAC filter (MacFilterEnable, MacFilterTarget=Discard): while it is off the
+     * router keeps the block rules but blocks no one. Turned on only when the filter blocks the listed devices; when it is
+     * set to let only the listed devices in, turning it on would cut everyone else, so the app leaves it and says so.
+     */
+    private suspend fun filterSwitchOn(blockView: String) {
+        val re = Regex("(?i)filterglobal|filter_global|macfilterglobal")
+        // the pages this router's own UI uses, and the switch page newer firmware keeps beside the block list (read only)
+        val pages = PageMap.all().filter { (v, t) -> v.isNotEmpty() && re.containsMatchIn(t) && !NEVER_TOUCH.containsMatchIn(t) } +
+            listOf(blockView to "firewall_filterglobal_lua.lua")
+        for ((v, t) in pages.distinctBy { it.second }) {
+            fun sw(body: String?) = body?.let { Xml.parseZteObjects(it).values.flatten().firstOrNull { o -> o.containsKey("MacFilterEnable") } }
+            val obj = sw(readQuiet(v, t)) ?: continue
+            val target = obj["MacFilterTarget"].orEmpty()
+            if (obj["MacFilterEnable"] == "1") { log.add("filter switch", true, "on ($target)"); return }
+            if (target.isNotEmpty() && !target.equals("Discard", true)) {
+                log.add("filter switch", false, "off, set to let only listed devices in ($target); left as it is")
+                throw RouterException(FailReason.HTTP_ERROR, "فلتر الأجهزة في الراوتر مقفول ومضبوط إنه يسمح للأجهزة اللي في القايمة بس، فما شغّلتوش عشان ما يفصلش باقي الأجهزة")
+            }
+            val f = linkedMapOf("IF_ACTION" to "Apply")
+            obj["_InstID"]?.let { f["_InstID"] = it }
+            f["MacFilterEnable"] = "1"
+            if (target.isEmpty() && obj.containsKey("MacFilterTarget")) f["MacFilterTarget"] = "Discard"
+            f["_sessionTOKEN"] = sessionToken ?: ""
+            apply(v, t, f)
+            val on = sw(readQuiet(v, t))?.get("MacFilterEnable") == "1"
+            log.add("filter switch on", on, t)
+            if (!on) throw RouterException(FailReason.HTTP_ERROR, "الجهاز اتضاف لقايمة الحظر بس الراوتر ما شغّلش فلتر الأجهزة")
+            return
+        }
+    }
+
     /** Router names allow only plain letters and numbers on some firmware. */
     private fun blockName(name: String?): String =
         (name ?: "").filter { it.isLetterOrDigit() && it.code < 128 }.take(16).ifBlank { "Blocked" }
+
+    /** The MAC box on the router's own block page, when the list is still empty and shows no rule to copy. */
+    private suspend fun pageMacKey(view: String): String? = pageDefaults(view).keys.let { ks ->
+        RULE_MAC_KEYS.firstOrNull { it in ks } ?: ks.firstOrNull { it.contains("mac", true) && !it.startsWith("Dst", true) }
+    }
 
     /** Each box on the router's own page for [view] and the value it starts with (what the page itself would send). */
     private suspend fun pageDefaults(view: String): Map<String, String> {
@@ -506,34 +557,59 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     private suspend fun macFilterEntries(): List<Map<String, String>> {
         val (view, tag) = macFilterPage() ?: return emptyList()
         val body = readQuiet(view, tag) ?: return emptyList()
-        return Xml.parseZteObjects(body).values.flatten().filter { it["MACAddress"] != null }
+        return Xml.parseZteObjects(body).values.flatten().filter { ruleMacKey(it) != null }
     }
 
     override suspend fun blockedMacs(): Set<String> {
         requireLogin()
-        return try { macFilterEntries().filter { it["Enable"] != "0" }.mapNotNull { Mac.normalize(it["MACAddress"]) }.toSet() }
+        return try { macFilterEntries().filter { it["Enable"] != "0" }.mapNotNull { Mac.normalize(ruleMac(it)) }.toSet() }
         catch (e: RouterException) { if (e.reason == FailReason.SESSION_EXPIRED) throw e; emptySet() }
     }
 
-    private suspend fun postOnce(view: String, tag: String, form: Map<String, String>): RouterHttp.Res = PAGE_LOCK.withLock {
-        http.get("/?_type=menuView&_tag=$view&Menu3Location=0", ajax).let { v ->
-            val t = ZteLogin.sessionToken(v.body)
-            if (t != null) sessionToken = t else log.add("page key for $view", false, "HTTP ${v.code}, no key on the page${if (ZteLogin.looksLikeLoginPage(v.body)) " (sign-in page)" else ""}")
+    /**
+     * The router's signing key: on the page just read, else (looked for once) on the main page or a script it loads.
+     * Second value: whether other pages were read, so the settings page has to be opened again before writing.
+     */
+    private suspend fun signingKey(pageBody: String): Pair<String?, Boolean> {
+        signKey?.let { return it to false }
+        ZteSign.findKey(pageBody)?.let { signKey = it; log.add("router key", true, "on the page"); return it to false }
+        if (signKeyLooked) return null to false
+        signKeyLooked = true
+        val root = runCatching { http.get("/").body }.getOrDefault("")
+        ZteSign.findKey(root)?.let { signKey = it; log.add("router key", true, "on the main page"); return it to true }
+        val scripts = Regex("(?i)<script[^>]+src\\s*=\\s*[\"']([^\"'?#]+\\.js)[^\"']*[\"']").findAll(root)
+            .map { it.groupValues[1] }.filter { !it.contains("://") && !it.startsWith("//") }.distinct().take(12).toList()
+        for (src in scripts) {
+            val js = runCatching { http.get(if (src.startsWith("/")) src else "/$src") }.getOrNull()?.takeIf { it.ok }?.body ?: continue
+            ZteSign.findKey(js)?.let { signKey = it; log.add("router key", true, "in $src"); return it to true }
         }
+        log.add("router key", false, "none on the main page or its ${scripts.size} scripts; changes go unsigned")
+        return null to true
+    }
+
+    private suspend fun postOnce(view: String, tag: String, form: Map<String, String>): RouterHttp.Res = PAGE_LOCK.withLock {
+        val viewUrl = "/?_type=menuView&_tag=$view&Menu3Location=0"
+        val v = http.get(viewUrl, ajax)
+        val (key, readOthers) = signingKey(v.body)
+        // the router keeps only the last page open, so open this one again after looking elsewhere for the key
+        val page = if (readOthers) http.get(viewUrl, ajax) else v
+        val t = ZteLogin.sessionToken(page.body)
+        if (t != null) sessionToken = t else log.add("page key for $view", false, "HTTP ${page.code}, no key on the page${if (ZteLogin.looksLikeLoginPage(page.body)) " (sign-in page)" else ""}")
         val f = form.toMutableMap().apply { if (containsKey("_sessionTOKEN")) put("_sessionTOKEN", sessionToken ?: "") }
-        // Sent the way the router's own page sends it (jQuery form text with charset) on a new connection:
-        // this router answered "400 Bad Request, bad syntax" to the app's usual form on a reused connection.
-        val body = f.entries.joinToString("&") { (k, v) -> enc(k) + "=" + enc(v) }
+        // Byte for byte what the router's own page sends (encodeURIComponent, _sessionTOKEN last), signed like the page
+        // signs it: without the Check header newer firmware answers "400 Bad Request, bad syntax" to every change.
+        val body = ZteSign.body(f)
+        val check = key?.let { k -> runCatching { ZteSign.check(k, body) }.onFailure { log.add("sign change", false, it.message) }.getOrNull() }
+        val headers = ajax + ("Connection" to "close") + (if (check != null) mapOf("Check" to check) else emptyMap())
+        log.add("write $tag", true, if (check != null) "signed" else "unsigned (no router key)")
         runCatching { http.client.connectionPool.evictAll() }
-        val r = http.postRaw("/?_type=menuData&_tag=$tag", body, "application/x-www-form-urlencoded; charset=UTF-8", ajax + ("Connection" to "close"))
-        if (r.code != 400) return@withLock r
-        log.add("write $tag (page style)", false, "HTTP 400, fields: ${f.keys.joinToString()} (${body.length} bytes)")
+        val r = http.postRaw("/?_type=menuData&_tag=$tag", body, "application/x-www-form-urlencoded; charset=UTF-8", headers)
+        if (r.code != 400 || check != null) return@withLock r
+        log.add("write $tag (unsigned)", false, "HTTP 400, fields: ${f.keys.joinToString()} (${body.length} bytes)")
         // the app's earlier way, as a second try
         runCatching { http.client.connectionPool.evictAll() }
         http.postForm("/?_type=menuData&_tag=$tag", f, ajax + ("Connection" to "close"))
     }
-
-    private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
 
     /** The start of the router's answer, so the attempts report shows why it said no (keys and tokens removed). */
     private fun answerText(body: String): String =
@@ -676,7 +752,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     @Volatile private var blockSupportState: Boolean? = null
     private var macPage: Pair<String, String>? = null
     override val blockSupport: Boolean? get() = blockSupportState
-    private fun resetDiscovery() { discoveredAt = 0L; blockSupportState = null; macPage = null }
+    private fun resetDiscovery() { discoveredAt = 0L; blockSupportState = null; macPage = null; signKey = null; signKeyLooked = false }
 
     override suspend fun discoverPages(): Int {
         requireLogin()

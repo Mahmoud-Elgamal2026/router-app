@@ -48,6 +48,8 @@ class ZteLoginTest {
     @Test fun hexEscapedSessionToken() {
         assertEquals("12ab", ZteLogin.sessionToken("""var _sessionTmpToken = "\x31\x32\x61\x62";"""))
         assertEquals("zz", ZteLogin.sessionToken("<_sessionTOKEN>zz</_sessionTOKEN>"))
+        // a page can set the token twice; the browser ends up with the last one
+        assertEquals("ab", ZteLogin.sessionToken("""var _sessionTmpToken = "\x31"; var _sessionTmpToken = "\x61\x62";"""))
         assertEquals("user", ZteLogin.alternateUsername("admin"))
         assertEquals("admin", ZteLogin.alternateUsername("user"))
     }
