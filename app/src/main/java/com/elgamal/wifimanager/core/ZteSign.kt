@@ -12,6 +12,16 @@ import javax.crypto.Cipher
  * The public key is written in the router's own pages (the asyEncode() script).
  */
 object ZteSign {
+    /**
+     * The key ZTE puts in its web pages (asyEncode in commpage_status_comm.lp). The same key is in every ZTE firmware
+     * that others have published (F660, F670L, F609, F6107A, F8648P, H1600, H3600, BE7200), so it is used when this
+     * router's pages don't show it to the app. Tests may swap it for a key whose private half they hold.
+     */
+    const val ZTE_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAodPTerkUVCYmv28SOfRV7UKHVujx/HjCUTAWy9l0L5H0JV0LfDudTdMNPEKloZsNam3YrtEnq6jqMLJV4ASb" +
+        "1d6axmIgJ636wyTUS99gj4BKs6bQSTUSE8h/QkUYv4gEIt3saMS0pZpd90y6+B/9hZxZE/RKU8e+zgRqp1/762TB7vcjtjOwXRDEL0w71Jk9i8VUQ59MR1Uj5E8X3WIc" +
+        "fYSK5RWBkMhfaTRM6ozS9Bqhi40xlSOb3GBxCmliCifOJNLoO9kFoWgAIw5hkSIbGH+4Csop9Uy8VvmmB+B3ubFLN35qIa5OG5+SDXn4L7FeAA5lRiGxRi8tsWrtew8wnwIDAQAB"
+    @Volatile var builtInKey: String = ZTE_KEY
+
     /** The router's public key (base64 of its DER form) from a page or script, or null when the text has none. */
     fun findKey(text: String): String? {
         val m = Regex("-----BEGIN PUBLIC KEY-----(.*?)-----END PUBLIC KEY-----", RegexOption.DOT_MATCHES_ALL).find(text) ?: return null

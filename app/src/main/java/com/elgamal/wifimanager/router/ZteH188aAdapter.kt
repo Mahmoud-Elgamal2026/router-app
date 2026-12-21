@@ -55,6 +55,8 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     /** The router's public key for the Check header (newer firmware refuses unsigned changes with HTTP 400). */
     @Volatile private var signKey: String? = null
     @Volatile private var signKeyLooked = false
+    /** How the last change was signed, shown with a refusal: the router's own key, ZTE's usual key, or not at all. */
+    @Volatile private var lastSign = ""
     private var mode: Mode = Mode.UNKNOWN
     override var loggedIn = false
     /** Goes up on sign-out; a sign-in check that started before it can't mark us signed in afterwards. */
@@ -583,7 +585,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             val js = runCatching { http.get(if (src.startsWith("/")) src else "/$src") }.getOrNull()?.takeIf { it.ok }?.body ?: continue
             ZteSign.findKey(js)?.let { signKey = it; log.add("router key", true, "in $src"); return it to true }
         }
-        log.add("router key", false, "none on the main page or its ${scripts.size} scripts; changes go unsigned")
+        log.add("router key", false, "none on the main page or its ${scripts.size} scripts; using ZTE's usual key")
         return null to true
     }
 
@@ -599,9 +601,12 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         // Byte for byte what the router's own page sends (encodeURIComponent, _sessionTOKEN last), signed like the page
         // signs it: without the Check header newer firmware answers "400 Bad Request, bad syntax" to every change.
         val body = ZteSign.body(f)
-        val check = key?.let { k -> runCatching { ZteSign.check(k, body) }.onFailure { log.add("sign change", false, it.message) }.getOrNull() }
+        // the router's own key when its pages show it, otherwise the key every ZTE page carries
+        val useKey = key ?: ZteSign.builtInKey
+        val check = runCatching { ZteSign.check(useKey, body) }.onFailure { log.add("sign change", false, it.message) }.getOrNull()
         val headers = ajax + ("Connection" to "close") + (if (check != null) mapOf("Check" to check) else emptyMap())
-        log.add("write $tag", true, if (check != null) "signed" else "unsigned (no router key)")
+        lastSign = when { check == null -> "unsigned"; key != null -> "router key"; else -> "ZTE key" }
+        log.add("write $tag", true, "signed with $lastSign")
         runCatching { http.client.connectionPool.evictAll() }
         val r = http.postRaw("/?_type=menuData&_tag=$tag", body, "application/x-www-form-urlencoded; charset=UTF-8", headers)
         if (r.code != 400 || check != null) return@withLock r
@@ -651,7 +656,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
         }
         val err = Xml.zteError(r.body)
         log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: if (!r.ok) " " + answerText(r.body) else ""}")
-        if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code} ${answerText(r.body).take(60)}".trim())
+        if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code} ${answerText(r.body).take(60)} [$lastSign]".trim())
         if (ZteLogin.looksLikeLoginPage(r.body)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
         if (err != null && err != "SUCC" && err.isNotBlank()) {
             if (err.contains("SessionTimeout", true)) {

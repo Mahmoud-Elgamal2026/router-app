@@ -115,19 +115,32 @@ class ZteSignedRouterMockTest {
         WebPoster.impl = { _, _, _, _ -> webPosterCalls++; "500|" }
     }
 
-    @After fun stop() { server.close(); WebPoster.impl = null }
+    @After fun stop() { server.close(); WebPoster.impl = null; ZteSign.builtInKey = ZteSign.ZTE_KEY }
 
     private fun adapter() = ZteH188aAdapter("http://127.0.0.1:${server.localPort}", true).also { it.testSignedIn(view, tag, "ABC") }
 
-    /** His symptom: without the signature the router reads fine but says 400 "bad syntax" to the change. */
-    @Test fun unsignedChangeGetsTheSame400HeSees() = runBlocking {
-        keyOnMainPage = false
+    /** His symptom: a change the router can't check against its key gets "400 Bad Request, bad syntax", while reads work. */
+    @Test fun changeSignedWithAKeyTheRouterDoesNotHoldGetsTheSame400HeSees() = runBlocking {
+        keyOnMainPage = false   // pages show no key, and ZTE's usual key is not this mock's
         val a = adapter()
         try { a.setBlocked("aa:bb:cc:dd:ee:ff", "Phone", true); fail("should not say done") } catch (e: RouterException) {
             assertTrue(e.detail ?: "", (e.detail ?: "").contains("400"))
+            assertTrue("says how it was signed: ${e.detail}", (e.detail ?: "").contains("[ZTE key]"))
         }
         assertTrue("the router answered 400", refused400.isNotEmpty())
-        assertTrue("no change was signed", posts.all { it.second == null })
+        assertFalse(Mac.normalize("aa:bb:cc:dd:ee:ff") in a.blockedMacs())
+    }
+
+    /** The router's pages don't show the key to the app: the change is still signed with the key ZTE pages carry. */
+    @Test fun keyNotOnThePagesStillSignsWithTheUsualZteKey() = runBlocking {
+        keyOnMainPage = false
+        ZteSign.builtInKey = keyB64   // stands in for ZTE's usual key, whose private half only routers hold
+        val a = adapter()
+        a.setBlocked("aa:bb:cc:dd:ee:ff", "Phone", true)
+        assertTrue("no 400: $refused400", refused400.isEmpty())
+        assertTrue("every change signed", posts.all { it.second != null })
+        assertTrue("read back", Mac.normalize("aa:bb:cc:dd:ee:ff") in a.blockedMacs())
+        a.setBlocked("aa:bb:cc:dd:ee:ff", "Phone", false)
         assertFalse(Mac.normalize("aa:bb:cc:dd:ee:ff") in a.blockedMacs())
     }
 
