@@ -84,7 +84,18 @@ object WebExec {
   return m[1].replace(/\\x([0-9a-fA-F]{2})/g,function(_,h){return String.fromCharCode(parseInt(h,16));}); }
  req('GET','/?_type=menuView&_tag='+V+'&Menu3Location=0',null,function(s,b){
   var t=tok(b); if(t!==null && D.hasOwnProperty('_sessionTOKEN')) D._sessionTOKEN=t;
-  req('POST','/?_type=menuData&_tag='+T,D,function(s2,b2){ window.__rw=s2+'|'+String(b2).substring(0,4000); });
+  var done=function(how){ return function(s2,b2){ window.__rw=s2+'|['+how+'] '+String(b2).substring(0,4000); }; };
+  // the router's own page signs every change with its asyEncode(sha256(body)) (IntegCheck): do exactly that
+  var jq=window.jQuery, enc=window.asyEncode, sha=window.sha256;
+  if(jq&&jq.ajax&&typeof enc=='function'&&typeof sha=='function'){
+   var a=[],tk=null; for(var k in D){ if(k=='_sessionTOKEN'){tk=D[k];continue;} a.push(k+'='+encodeURIComponent(D[k])); }
+   var body=a.join('&'); if(tk!==null) body+='&_sessionTOKEN='+tk;
+   var cb=done('page signed');
+   try{ jq.ajax({url:'/?_type=menuData&_tag='+T,type:'POST',data:body,processData:false,cache:false,dataType:'text',
+    contentType:'application/x-www-form-urlencoded; charset=UTF-8',headers:{'Check':enc(sha(body))},
+    complete:function(x){cb(x.status,x.responseText||'');}}); return; }catch(e){}
+  }
+  req('POST','/?_type=menuData&_tag='+T,D,done('page unsigned'));
  });
  return 'started';
 })()

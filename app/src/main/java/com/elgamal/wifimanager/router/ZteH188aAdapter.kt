@@ -57,6 +57,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
     @Volatile private var signKeyLooked = false
     /** How the last change was signed, shown with a refusal: the router's own key, ZTE's usual key, or not at all. */
     @Volatile private var lastSign = ""
+    @Volatile private var pageTry = ""
     private var mode: Mode = Mode.UNKNOWN
     override var loggedIn = false
     /** Goes up on sign-out; a sign-in check that started before it can't mark us signed in afterwards. */
@@ -639,6 +640,7 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
 
     private suspend fun apply(view0: String, tag: String, form: Map<String, String>) {
         val view = PageMap.viewFor(tag) ?: view0
+        pageTry = ""
         var r = postOnce(view, tag, form)
         // Refused: the change may need the token of another page that shows this data, or the router's own page code.
         if (refusedAnswer(r)) {
@@ -653,10 +655,12 @@ class ZteH188aAdapter(address: String, private val experimentalWrites: Boolean) 
             val pageOk = code != null && code in 200..299 && routerSaidOk(body)
             log.add("write $tag (router page)", pageOk, if (ans == null) "page didn't run" else "HTTP $code ${Xml.zteError(body) ?: answerText(body)}".trim())
             if (pageOk) return
+            // shown with the refusal, so one picture of it says whether the router's own page signed the change
+            pageTry = if (ans == null) "page: didn't run" else "page: HTTP $code ${Regex("^\\[([^]]+)]").find(body)?.groupValues?.get(1) ?: ""}".trim()
         }
         val err = Xml.zteError(r.body)
         log.add("write $tag", r.ok && (err == null || err == "SUCC"), "HTTP ${r.code}${err?.let { " $it" } ?: if (!r.ok) " " + answerText(r.body) else ""}")
-        if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code} ${answerText(r.body).take(60)} [$lastSign]".trim())
+        if (!r.ok) throw RouterException(FailReason.HTTP_ERROR, "HTTP ${r.code} ${answerText(r.body).take(60)} [$lastSign${if (pageTry.isNotEmpty()) "; $pageTry" else ""}]".trim())
         if (ZteLogin.looksLikeLoginPage(r.body)) { loggedIn = false; throw RouterException(FailReason.SESSION_EXPIRED) }
         if (err != null && err != "SUCC" && err.isNotBlank()) {
             if (err.contains("SessionTimeout", true)) {

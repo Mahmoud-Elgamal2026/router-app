@@ -125,7 +125,7 @@ class ZteSignedRouterMockTest {
         val a = adapter()
         try { a.setBlocked("aa:bb:cc:dd:ee:ff", "Phone", true); fail("should not say done") } catch (e: RouterException) {
             assertTrue(e.detail ?: "", (e.detail ?: "").contains("400"))
-            assertTrue("says how it was signed: ${e.detail}", (e.detail ?: "").contains("[ZTE key]"))
+            assertTrue("says how it was signed: ${e.detail}", (e.detail ?: "").contains("[ZTE key"))
         }
         assertTrue("the router answered 400", refused400.isNotEmpty())
         assertFalse(Mac.normalize("aa:bb:cc:dd:ee:ff") in a.blockedMacs())
