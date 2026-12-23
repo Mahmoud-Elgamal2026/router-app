@@ -392,6 +392,7 @@ private fun BedtimeDialog(devices: List<Pair<String, String>>, chosen: Set<Strin
 
 @Composable
 fun DeviceDetailScreen(vm: MainViewModel, key: String, back: () -> Unit, go: (String) -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val scan by vm.scan.collectAsState()
     val router by vm.router.collectAsState()
     val known by vm.store.devices.collectAsState()
@@ -459,10 +460,14 @@ fun DeviceDetailScreen(vm: MainViewModel, key: String, back: () -> Unit, go: (St
                         DangerButton(t("احظر الجهاز", "Block device")) { confirmBlock = true }
                         SecondaryButton(t("إلغاء الحظر", "Unblock")) { confirmBlock = false }
                     }
-                } else {
-                    SecondaryButton(t("احظره من صفحة الراوتر", "Block on router page")) { go("routerweb/block:$mac") }
-                    Text(t("التطبيق هيفتح صفحة الحظر في الراوتر ويملا عنوان الجهاز، وأنت تضغط تطبيق.", "The app opens the router's block page and fills in the address; you press Apply."), style = MaterialTheme.typography.bodySmall)
                 }
+                // also when the app's own switch is there: the router's own page always takes the change
+                SecondaryButton(t("احظره من صفحة الراوتر", "Block on router page")) {
+                    runCatching { (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("MAC", mac)) }
+                    go("routerweb/block:$mac")
+                }
+                Text(t("التطبيق هيفتح صفحة الحظر في الراوتر ويملا عنوان الجهاز (ومنسوخ كمان)، وأنت تضغط تطبيق.", "The app opens the router's block page and fills in the address (also copied); you press Apply."), style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
                 // Pause schedule
                 Text(t("إيقاف بجدول", "Pause on a schedule"), fontWeight = FontWeight.SemiBold)

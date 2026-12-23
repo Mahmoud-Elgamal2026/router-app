@@ -243,7 +243,7 @@ fun RouterWebScreen(vm: MainViewModel, back: () -> Unit, task: String?) {
         }
         task == "login" -> t("سجّل دخول عادي في صفحة الراوتر (كلمة السر اللي على ضهر الراوتر). بعدها اضغط «تم».", "Sign in on the router page as usual (password from the router's sticker). Then tap \"Done\".")
         task?.startsWith("channel:") == true -> t("افتح من قايمة الراوتر: الشبكة ← WLAN ← إعدادات متقدمة (أو Basic)، وبعدين اضغط «املا الخانات» وبعدها زرار «تطبيق» في صفحة الراوتر.", "In the router menu open Network → WLAN → Advanced (or Basic), then tap \"Fill fields\" and press the router's own Apply.")
-        task?.startsWith("block:") == true -> t("افتح من قايمة الراوتر: الأمان ← فلتر MAC (أو Parental Control)، اختار إضافة، وبعدين اضغط «املا الخانات» وبعدها «تطبيق» في صفحة الراوتر.", "In the router menu open Security → MAC Filter (or Parental Control), choose Add, then tap \"Fill fields\" and press the router's Apply.")
+        task?.startsWith("block:") == true -> t("عنوان الجهاز اتنسخ. افتح من قايمة الراوتر: الأمان ← فلتر MAC (أو Parental Control)، اختار إضافة، وبعدين اضغط «املا الخانات» (أو الصق العنوان) وبعدها «تطبيق» في صفحة الراوتر.", "In the router menu open Security → MAC Filter (or Parental Control), choose Add, then tap \"Fill fields\" and press the router's Apply.")
         task == "apply" -> t("افتح صفحة «${PendingWrite.title}» في قايمة الراوتر (الشبكة ← WLAN ← إعدادات SSID)، اضغط «املا الخانات»، راجع، واضغط «تطبيق» في صفحة الراوتر.", "Open \"${PendingWrite.title}\" in the router menu (Network → WLAN → SSID settings), tap \"Fill fields\", check, and press the router's Apply.")
         else -> null
     }

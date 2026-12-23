@@ -98,6 +98,7 @@ import com.elgamal.wifimanager.ui.theme.Warn
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import com.elgamal.wifimanager.core.ZteLogin
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.foundation.clickable
 import kotlinx.coroutines.launch
 
@@ -249,6 +250,12 @@ fun RouterScreen(vm: MainViewModel, go: (String) -> Unit) {
                         if (!d.active) Pill(t("مش متصل", "offline"), MaterialTheme.colorScheme.outline)
                         val m = com.elgamal.wifimanager.core.Mac.normalize(d.mac)
                         val nm = known?.customName ?: d.name ?: maker ?: d.mac
+                        // the router's own block page, like Home Router: the address is copied and filled in, he presses the router's Apply
+                        if (m != null) IconButton(onClick = {
+                            runCatching { (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                                .setPrimaryClip(android.content.ClipData.newPlainText("MAC", m)) }
+                            go("routerweb/block:$m")
+                        }) { Icon(Icons.Filled.Block, t("احظره من صفحة الراوتر", "Block on router page"), tint = Danger) }
                         if (m != null && Capability.BLOCK in adapter?.capabilities.orEmpty()) Switch(checked = m !in blockedSet, onCheckedChange = { on ->
                             if (on) vm.setDeviceInternet(m, nm, true) else cutOff = m to nm
                         })

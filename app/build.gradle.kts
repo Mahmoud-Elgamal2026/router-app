@@ -13,8 +13,8 @@ android {
         applicationId = "com.elgamal.wifimanager"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "1.1.41"
+        versionCode = 44
+        versionName = "1.1.42"
         // phones only: x86 libraries are for emulators and would add ~35 MB (ML Kit)
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
